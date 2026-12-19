@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../main.js'), 'utf8');
 function fixture() {
   const data = new Map([
-    ['LifeTracker/journal/2025-01-02.json', JSON.stringify({ habitLogs: [{ habitId: 'h1', done: true, hours: 2 }], activityLogs: [{ activityId: 'a1', amount: 3 }], substanceLogs: [{ substanceId: 's1', taken: true }], meals: [{ slot: 'lunch', kcal: 400 }], financeLogs: [{ categoryId: 'income', amount: 100 }, { categoryId: 'deleted', amount: 20 }], completedWorkItems: [{ id: 't1', kind: 'task' }] })],
+    ['LifeTracker/journal/2025-01-02.json', JSON.stringify({ habitLogs: [{ habitId: 'h1', done: true, hours: 2 }], bodyWeightKg: 80.5, activityLogs: [{ activityId: 'a1', amount: 3, kgPerRep: 12.5 }], substanceLogs: [{ substanceId: 's1', taken: true }], meals: [{ slot: 'lunch', kcal: 400 }], financeLogs: [{ categoryId: 'income', amount: 100 }, { categoryId: 'deleted', amount: 20 }], completedWorkItems: [{ id: 't1', kind: 'task' }] })],
     ['LifeTracker/journal/2024-12-31.json', JSON.stringify({ habitLogs: [{ habitId: 'gone', done: false }], financeLogs: [{ categoryId: 'expense', amount: 50 }] })]
   ]);
   const dirs = new Set(['LifeTracker', 'LifeTracker/journal']);
@@ -21,7 +21,7 @@ test('exports all four groups, dates, unknown IDs and weighted skill hours witho
   const journal = [...data.entries()];
   const folder = await run(store);
   const read = name => JSON.parse(data.get(folder + '/' + name));
-  assert.equal([...data.keys()].filter(p => p.startsWith(folder + '/')).length, 5);
+  assert.equal([...data.keys()].filter(p => p.startsWith(folder + '/')).length, 4);
   const finance = read('finances.json');
   assert.deepEqual(finance.period, { from: '2024-12-31', to: '2025-01-02' });
   assert.equal(finance.days[0].entries[0].type, 'expense');
@@ -29,17 +29,19 @@ test('exports all four groups, dates, unknown IDs and weighted skill hours witho
   assert.equal(finance.days[1].entries[1].categoryId, 'deleted');
   assert.equal(finance.days[1].entries[1].type, null);
   const health = read('activities-food-substances.json').days[1];
+  assert.equal(health.bodyWeightKg, 80.5);
+  assert.equal(health.liftedKg, 37.5);
   assert.equal(health.activities[0].amount, 3);
   assert.equal(health.substances[0].taken, true);
   assert.equal(health.meals[0].kcal, 400);
-  const progress = read('goals-ideas-tasks-skills-rewards.json');
+  const progress = read('goals-skills-rewards.json');
   assert.equal(progress.goals[0].completedAt, '2025-01-02');
-  assert.equal(progress.tasks.length, 1);
-  assert.equal(progress.ideas.length, 1);
+  assert.equal(progress.tasks, undefined);
+  assert.equal(progress.ideas, undefined);
   assert.equal(progress.rewards.inventory.length, 1);
   assert.equal(progress.days[1].skillHours.sk1, 1);
   assert.equal(progress.skillHoursTotal.sk1, 1);
-  assert.equal(progress.days[1].completedWorkItems[0].id, 't1');
+  assert.equal(progress.days[1].completedWorkItems, undefined);
   assert.equal(read('habits.json').days[0].habits[0].name, null);
   assert.equal(read('habits.json').days[1].habits[0].done, true);
   assert.equal(JSON.stringify(store.ref), original);
@@ -92,13 +94,13 @@ test('streaks continue beyond 365 days', async () => {
   assert.equal(habits.summary[0].longestStreak, 400);
   assert.equal(habits.days[399].habits[0].streak, 400);
 });
-test('roadmaps export separately and configured completion hours replace weighted manual hours', async () => {
+test('configured completion hours replace weighted manual hours', async () => {
   const { store, data, run } = fixture();
   store.ref.skills[0].habitRefs[0].hoursPerCompletion = 0.75;
   store.roadmapsData = { schemaVersion: 1, maps: [{ id: 'road', name: 'Map', levels: [] }] };
   const folder = await run(store);
-  const progress = JSON.parse(data.get(folder + '/goals-ideas-tasks-skills-rewards.json'));
+  const progress = JSON.parse(data.get(folder + '/goals-skills-rewards.json'));
   assert.equal(progress.skillHoursTotal.sk1, 0.75);
   assert.equal(progress.roadmaps, undefined);
-  assert.equal(JSON.parse(data.get(folder + '/roadmaps.json')).maps[0].id, 'road');
+  assert.equal(data.has(folder + '/roadmaps.json'), false);
 });
