@@ -1,31 +1,6 @@
-/* LifeTracker v0.4.3 · plain JS · офлайн */
-const { Plugin, Modal, Notice, debounce } = require('obsidian');
+/* LifeTracker v0.5.0 · plain JS · офлайн */
+const { Plugin, Modal, Notice } = require('obsidian');
 
-/* ROADMAPS_BUNDLE_START */
-const LifeTrackerRoadmaps = (() => {
-const module = { exports: {} };
-/* LifeTracker Roadmaps: metric adapters, condition engine, persistence and UI. */
-'use strict';
-const clone = value => JSON.parse(JSON.stringify(value));
-const dateKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const shiftDate = (key, n) => { const [y, m, d] = key.split('-').map(Number); return dateKey(new Date(y, m - 1, d + n)); };
-const id = prefix => prefix + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
-const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && shiftDate(s, 0) === s;
-const MODES = { since_activation: 'После активации', absolute: 'Вся история / текущее значение' };
-const METHODS = { absolute: 'Текущее значение', sum: 'Сумма', count: 'Количество событий', days: 'Уникальные дни', streak: 'Текущий стрик', max_streak: 'Максимальный стрик', delta: 'Прирост от старта', average: 'Среднее по записанным дням', event: 'Событие / статус' };
-const OPS = { '>=': '≥', '>': '>', '<=': '≤', '<': '<', '=': '=', range: 'Диапазон' };
-const methodUnit = (metric, c) => ['days', 'streak', 'max_streak'].includes(c.method) ? 'дней' : c.method === 'count' ? 'событий' : c.method === 'event' ? 'да (1) / нет (0)' : metric?.unit || '';
-const EVENT_METHODS = ['sum', 'count', 'days', 'streak', 'max_streak', 'average', 'event'];
-class MetricRegistry {
-  constructor() { this.metrics = new Map(); }
-  register(metric) {
-    if (!metric.key || this.metrics.has(metric.key) || typeof metric.read !== 'function') throw new Error('Некорректная или повторная метрика');
-    this.metrics.set(metric.key, { methods: metric.kind === 'scalar' ? ['absolute', 'delta'] : EVENT_METHODS, ...metric });
-    return this;
-  }
-  get(key) { return this.metrics.get(key); }
-  list() { return [...this.metrics.values()]; }
-}
 function skillHoursForDay(skill, day) {
   const seen = new Set();
   return (skill.habitRefs || []).reduce((sum, link) => {
@@ -41,561 +16,7 @@ function skillHoursForDay(skill, day) {
     return sum + (Number.isFinite(weight) ? Math.max(0, hours) * Math.max(0, weight) : 0);
   }, 0);
 }
-function createRegistry(h = {}) {
-  const r = new MetricRegistry();
-  const entities = (ctx, collection) => collection === 'tasks' || collection === 'ideas'
-    ? ctx.work.items.filter(x => x.kind === (collection === 'tasks' ? 'task' : 'idea'))
-    : collection === 'inventory' ? ctx.rewards.inventory || []
-    : collection === 'courses' ? ctx.courses.courses || []
-    : ctx.ref[collection] || [];
-  const selected = (c, entityId) => !c.entityId || c.entityId === entityId;
-  const available = (ctx, c, col) => !c.entityId || entities(ctx, col).some(x => x.id === c.entityId);
-  const eventMetric = (key, label, source, unit, collection, getEvents, extra = {}) => r.register({
-    key, label, source, unit, kind: 'events', collection,
-    entities: ctx => collection ? entities(ctx, collection) : [],
-    read: (ctx, c) => ({ available: !collection || available(ctx, c, collection), events: getEvents(ctx, c) }), ...extra
-  });
-  const scalar = (key, label, source, unit, collection, read, extra = {}) => r.register({
-    key, label, source, unit, kind: 'scalar', collection,
-    entities: ctx => collection ? entities(ctx, collection) : [],
-    read: (ctx, c) => ({ available: !collection || available(ctx, c, collection), value: read(ctx, c) }), ...extra
-  });
-  const daily = (ctx, c, field, key, getValue) => ctx.days.flatMap(day => (day[field] || []).filter(log => selected(c, log[key])).map(log => ({ id: day.date + ':' + log[key], date: day.date, value: getValue(log, ctx) })));
-  eventMetric('habit.done', 'Выполнения привычки', 'Привычки', 'раз', 'habits', (ctx, c) => daily(ctx, c, 'habitLogs', 'habitId', l => l.done ? 1 : 0));
-  eventMetric('habit.hours', 'Часы привычки', 'Привычки', 'ч', 'habits', (ctx, c) => daily(ctx, c, 'habitLogs', 'habitId', l => Number(l.hours) || 0), { methods: ['sum', 'average', 'days'] });
-  eventMetric('activity.amount', 'Объём активности (единицы из справочника)', 'Активности', 'ед.', 'activities', (ctx, c) => daily(ctx, c, 'activityLogs', 'activityId', l => Number(l.amount) || 0));
-  eventMetric('activity.calories', 'Расчётные потраченные калории', 'Активности', 'ккал', 'activities', (ctx, c) => daily(ctx, c, 'activityLogs', 'activityId', (l, x) => (Number(l.amount) || 0) * (Number(x.ref.activities.find(a => a.id === l.activityId)?.kcalPerUnit) || 0)), { methods: ['sum', 'average', 'days'] });
-  const finance = (type, ctx, c) => ctx.days.map(day => ({ id: day.date + ':' + type + ':' + (c.entityId || '*'), date: day.date, value: (day.financeLogs || []).reduce((sum, log) => {
-    const category = ctx.ref.finCategories.find(x => x.id === log.categoryId);
-    if (!category || !selected(c, log.categoryId)) return sum;
-    return sum + (type === 'balance' ? (category.type === 'income' ? 1 : -1) : category.type === type ? 1 : 0) * (Number(log.amount) || 0);
-  }, 0) }));
-  for (const [type, label] of [['income', 'Доходы'], ['expense', 'Расходы'], ['balance', 'Баланс доходов и расходов']]) {
-    eventMetric('finance.' + type, label, 'Финансы', '₽', 'finCategories', (ctx, c) => finance(type, ctx, c), { methods: ['sum', 'average'], entities: ctx => ctx.ref.finCategories.filter(x => type === 'balance' || x.type === type), signed: type === 'balance' });
-  }
-  if (h.dayCompletion) eventMetric('habit.completion', 'Дневной процент выполнения привычек', 'Привычки', '%', null, ctx => ctx.days.map(d => ({ id: d.date, date: d.date, value: h.dayCompletion(ctx.ref, d).pct })), { methods: ['average'] });
-  const skillHours = (ctx, c) => ctx.days.flatMap(day => ctx.ref.skills.filter(sk => selected(c, sk.id)).map(sk => ({ id: day.date + ':' + sk.id, date: day.date, value: skillHoursForDay(sk, day) })));
-  eventMetric('skill.hours', 'Часы развития навыка', 'Навыки', 'ч', 'skills', skillHours, { methods: ['sum', 'average', 'days'] });
-  scalar('skill.level', 'Ступень навыка (0–7)', 'Навыки', 'ступень', 'skills', (ctx, c) => {
-    const total = skillHours(ctx, c).reduce((s, e) => s + e.value, 0);
-    return [10, 100, 500, 1000, 2500, 5000, 10000].filter(n => total >= n).length; // Existing eight named tiers: 0–7.
-  }, { requireEntity: true, maxTarget: 7 });
-  for (const [kind, col, source] of [['task', 'tasks', 'Дела'], ['idea', 'ideas', 'Идеи']]) {
-    scalar(kind + '.status', 'Количество элементов с выбранным статусом', source, 'шт.', col, (ctx, c) => entities(ctx, col).filter(x => selected(c, x.id) && x.status === (c.status || 'done')).length, { statuses: ['backlog', 'in_progress', 'done', 'dropped'] });
-    eventMetric(kind + '.completed', 'Завершённые ' + (kind === 'task' ? 'дела' : 'идеи'), source, 'шт.', col, (ctx, c) => {
-      const seen = new Map();
-      for (const item of entities(ctx, col)) if (selected(c, item.id) && item.status === 'done') {
-        const date = item.completedDate || item.doneAt;
-        if (isDate(date)) seen.set(item.id, { id: item.id, date, value: 1 });
-      }
-      for (const day of ctx.days) for (const item of day.completedWorkItems || []) if (item.kind === kind && selected(c, item.id) && !seen.has(item.id) && !ctx.work.items.some(current => current.id === item.id && current.status !== 'done')) seen.set(item.id, { id: item.id, date: day.date, value: 1 });
-      return [...seen.values()];
-    }, { methods: ['count', 'days', 'event'] });
-  }
-  scalar('goal.status', 'Цели с выбранным статусом', 'Цели', 'шт.', 'goals', (ctx, c) => ctx.ref.goals.filter(g => selected(c, g.id) && g.status === (c.status || 'achieved')).length, { statuses: ['active', 'achieved', 'completed'] });
-  eventMetric('goal.completed', 'Завершённые цели', 'Цели', 'шт.', 'goals', (ctx, c) => ctx.ref.goals.filter(g => selected(c, g.id) && ['achieved', 'completed'].includes(g.status) && isDate(g.completedDate || g.completedAt)).map(g => ({ id: g.id, date: g.completedDate || g.completedAt, value: 1 })), { methods: ['count', 'days', 'event'] });
-  eventMetric('achievement.received', 'Полученные достижения', 'Игра', 'шт.', 'achievements', (ctx, c) => ctx.ref.achievements.filter(a => selected(c, a.id) && isDate(a.date)).map(a => ({ id: a.id, date: a.date, value: 1 })), { methods: ['count', 'event'] });
-  scalar('achievement.owned', 'Наличие достижения', 'Игра', 'шт.', 'achievements', (ctx, c) => ctx.ref.achievements.filter(a => selected(c, a.id)).length);
-  scalar('reward.owned', 'Наличие трофея', 'Игра', 'шт.', 'inventory', (ctx, c) => (ctx.rewards.inventory || []).filter(x => selected(c, x.id)).length);
-  eventMetric('reward.received', 'Полученные трофеи', 'Игра', 'шт.', 'inventory', (ctx, c) => (ctx.rewards.inventory || []).filter(x => selected(c, x.id) && isDate(x.unlockedAt)).map(x => ({ id: x.id, date: x.unlockedAt, value: 1 })), { methods: ['count', 'event'] });
-  scalar('player.currency', 'Текущие очки славы', 'Игра', '🪙', null, ctx => h.rewardTotals ? h.rewardTotals(h.getPlayerLevel(xp(ctx), ctx.rewards.levelingConfig).level, ctx.ref, ctx.rewards).currency : ctx.rewards.currency ?? null);
-  scalar('player.slots', 'Разблокированные слоты', 'Игра', 'шт.', null, ctx => h.rewardTotals ? h.rewardTotals(h.getPlayerLevel(xp(ctx), ctx.rewards.levelingConfig).level, ctx.ref, ctx.rewards).unlockedSlots : ctx.rewards.unlockedSlots ?? null);
-  const dayXP = (ctx, day) => h.computeDayXP ? h.computeDayXP(ctx.ref, day, ctx.work.items) : 0;
-  const xp = ctx => ctx.days.reduce((sum, d) => sum + dayXP(ctx, d), 0) + (h.courseXPTotal ? h.courseXPTotal(ctx.courses.courses) : 0);
-  if (h.computeDayXP) {
-    scalar('player.xp', 'Общий XP персонажа', 'Игра', 'XP', null, xp);
-    scalar('player.level', 'Уровень персонажа', 'Игра', 'ур.', null, ctx => h.getPlayerLevel(xp(ctx), ctx.rewards.levelingConfig).level);
-    eventMetric('player.dailyXP', 'XP дневных действий', 'Игра', 'XP', null, ctx => ctx.days.map(d => ({ id: d.date, date: d.date, value: dayXP(ctx, d) })), { methods: ['sum', 'average'] });
-  }
-  if (h.computeDayStats) for (const [key, label] of h.STATS) {
-    scalar('stat.' + key, 'Характеристика ' + label, 'Игра', 'очки', null, ctx => ctx.days.reduce((sum, d) => sum + h.computeDayStats(ctx.ref, d).stats[key], 0) + (h.computeCourseStats(ctx.courses.courses)[key] || 0));
-  }
-  eventMetric('food.calories', 'Зарегистрированные калории', 'Питание', 'ккал', null, ctx => ctx.days.map(d => ({ id: d.date, date: d.date, value: (d.meals || []).reduce((s, m) => s + (Number(m.kcal) || 0), 0) })), { methods: ['sum', 'average'] });
-  eventMetric('food.rangeDays', 'Дни в диапазоне калорий', 'Питание', 'дней', null, (ctx, c) => ctx.days.map(d => {
-    const kcal = (d.meals || []).reduce((s, m) => s + (Number(m.kcal) || 0), 0);
-    return { id: d.date, date: d.date, value: kcal > 0 && kcal >= c.filterMin && kcal <= c.filterMax ? 1 : 0 };
-  }), { methods: ['count', 'days', 'streak', 'max_streak'], calorieFilter: true });
-  eventMetric('food.meals', 'Зарегистрированные приёмы пищи', 'Питание', 'раз', null, (ctx, c) => ctx.days.flatMap(d => (d.meals || []).filter(m => (!c.slot || m.slot === c.slot) && Number(m.kcal) > 0).map(m => ({ id: d.date + ':' + m.slot, date: d.date, value: 1 }))), { methods: ['count', 'days'], slots: ['breakfast', 'lunch', 'dinner', 'snack'] });
-  for (const [key, label] of h.STATES || []) {
-    eventMetric('state.' + key, 'Состояние: ' + label, 'Состояние', 'балл', null, ctx => ctx.days.filter(d => Number.isFinite(d.state?.[key])).map(d => ({ id: d.date, date: d.date, value: d.state[key] })), { methods: ['average', 'sum'] });
-  }
-  eventMetric('substance.taken', 'Дни отмеченного приёма (не дозы)', 'Вещества', 'дней', 'substances', (ctx, c) => daily(ctx, c, 'substanceLogs', 'substanceId', l => l.taken ? 1 : 0), { methods: ['days', 'streak', 'max_streak'], requireEntity: true });
-  eventMetric('course.completedPieces', 'Изученные части курса', 'Курсы', 'шт.', 'courses', (ctx, c) => ctx.courses.courses.filter(course => selected(c, course.id)).flatMap(course => (course.pieces || []).filter(p => isDate(p.firstDoneAt)).map(p => ({ id: course.id + ':' + p.id, date: p.firstDoneAt, value: 1 }))), { methods: ['count', 'days', 'event'] });
-  eventMetric('course.reviews', 'Выполненные повторения курса', 'Курсы', 'раз', 'courses', (ctx, c) => ctx.courses.courses.filter(course => selected(c, course.id)).flatMap(course => (course.pieces || []).flatMap(piece => (piece.reviews || []).filter(review => isDate(review.doneAt)).map(review => ({ id: course.id + ':' + piece.id + ':' + review.offsetDays, date: review.doneAt, value: 1 })))), { methods: ['count', 'days'] });
-  scalar('course.progress', 'Прогресс курса', 'Курсы', '%', 'courses', (ctx, c) => h.courseProgress ? h.courseProgress(ctx.courses.courses.find(x => x.id === c.entityId)) : null, { requireEntity: true, maxTarget: 100 });
-  return r;
-}
-function leaves(node) { return node.kind === 'group' ? node.children.flatMap(leaves) : [node]; }
-function validateTree(node, registry, ctx, seen = new Set(), depth = 0) {
-  const errors = [];
-  if (!node || depth > 12 || !node.id || seen.has(node.id)) return ['Некорректная структура условий'];
-  seen.add(node.id);
-  if (node.kind === 'group') {
-    if (!['AND', 'OR'].includes(node.op) || !Array.isArray(node.children) || !node.children.length) return ['Добавьте условия в группу'];
-    for (const child of node.children) errors.push(...validateTree(child, registry, ctx, seen, depth + 1));
-    return errors;
-  }
-  const metric = registry.get(node.metric);
-  if (!metric) return ['Источник метрики недоступен'];
-  if (!metric.methods.includes(node.method) || !MODES[node.mode] || !OPS[node.operator]) errors.push('Несовместимый способ подсчёта, режим или оператор');
-  if (metric.kind === 'scalar' && node.mode === 'since_activation' && node.method !== 'delta') errors.push('Для текущего показателя выберите абсолютный режим или прирост');
-  if (node.method === 'delta' && node.mode !== 'since_activation') errors.push('Прирост требует режима после активации');
-  if (!Number.isFinite(node.target) || (node.operator === 'range' && (!Number.isFinite(node.upper) || node.upper < node.target))) errors.push('Проверьте числовые пороги');
-  if (metric.maxTarget !== undefined && node.target > metric.maxTarget && node.method !== 'delta') errors.push('Порог превышает существующую шкалу');
-  if (metric.requireEntity && !node.entityId) errors.push('Выберите конкретный объект');
-  if (ctx && node.entityId && !metric.entities(ctx).some(x => x.id === node.entityId)) errors.push('Объект удалён или недоступен');
-  if (metric.statuses && !metric.statuses.includes(node.status)) errors.push('Выберите существующий статус');
-  if (metric.slots && node.slot && !metric.slots.includes(node.slot)) errors.push('Неизвестный приём пищи');
-  if (metric.calorieFilter && (!Number.isFinite(node.filterMin) || !Number.isFinite(node.filterMax) || node.filterMin < 0 || node.filterMax < node.filterMin)) errors.push('Проверьте диапазон калорий');
-  if ((node.from && !isDate(node.from)) || (node.to && !isDate(node.to)) || (node.from && node.to && node.from > node.to)) errors.push('Проверьте период');
-  if (metric.kind === 'events' && ['<=', '<', 'range'].includes(node.operator) && !node.to) errors.push('Для ограничения сверху задайте конец периода');
-  if (node.kind !== 'condition') errors.push('Неизвестный вид условия');
-  return errors;
-}
-function compare(value, operator, target, upper) {
-  switch (operator) { case '>=': return value >= target; case '>': return value > target; case '<=': return value <= target; case '<': return value < target; case '=': return value === target; case 'range': return value >= target && value <= upper; default: return false; }
-}
-function metricSnapshot(metric, ctx, c) {
-  const data = metric.read(ctx, c);
-  if (!data.available) return null;
-  if (metric.kind === 'scalar') return { value: Number.isFinite(data.value) ? data.value : null };
-  // Stable IDs represent daily buckets or entity completion, never array positions.
-  const events = {};
-  for (const e of data.events || []) if (isDate(e.date) && e.date === ctx.today && Number.isFinite(e.value)) events[e.id] = { date: e.date, value: e.value };
-  return { events };
-}
-function snapshotTree(tree, registry, ctx) {
-  return Object.fromEntries(leaves(tree).map(c => [c.id, metricSnapshot(registry.get(c.metric), ctx, c)]));
-}
-function evaluateCondition(c, level, registry, ctx) {
-  const metric = registry.get(c.metric);
-  const entity = metric?.entities?.(ctx).find(x => x.id === c.entityId);
-  const base = { entityName: entity?.name || entity?.title || null, id: c.id, name: c.name || metric?.label || c.metric, unit: methodUnit(metric, c), value: null, percent: null, met: false, state: 'missing' };
-  const errors = validateTree(c, registry);
-  if (errors.length) return { ...base, message: errors.join('; ') };
-  let data;
-  try { data = metric.read(ctx, c); } catch (error) { return { ...base, message: 'Ошибка источника: ' + error.message }; }
-  if (!data.available) return { ...base, message: 'Исходный объект удалён или недоступен' };
-  if (c.mode === 'since_activation' && !level.activatedAt) return { ...base, state: 'locked', message: 'Уровень ещё не активирован' };
-  if (c.mode === 'since_activation' && c.to && c.to < level.activationDate) return { ...base, message: 'Период закончился до активации уровня' };
-  const baseline = level.baselines?.[c.id];
-  if (c.mode === 'since_activation' && !baseline) return { ...base, message: 'Нет базового значения. Создайте новую копию карты.' };
-  let value, sampleCount = 0;
-  if (metric.kind === 'scalar') {
-    value = data.value;
-    if (c.method === 'delta') value = Number.isFinite(value) && Number.isFinite(baseline?.value) ? value - baseline.value : null;
-  } else {
-    let events = [...new Map((data.events || []).map(e => [e.id, e])).values()].filter(e => isDate(e.date) && e.date <= ctx.today && (!c.from || e.date >= c.from) && (!c.to || e.date <= c.to) && Number.isFinite(e.value));
-    if (c.mode === 'since_activation') {
-      events = events.filter(e => e.date >= level.activationDate).map(e => {
-        const old = baseline.events?.[e.id];
-        // Completed/status events already present at activation never count twice.
-        const subtract = old?.value || 0;
-        return { ...e, value: metric.signed ? e.value - subtract : Math.max(0, e.value - subtract) };
-      });
-    }
-    const positive = events.filter(e => e.value > 0);
-    const dates = [...new Set(positive.map(e => e.date))].sort();
-    sampleCount = events.length;
-    if (c.method === 'sum') value = events.reduce((sum, e) => sum + e.value, 0);
-    if (c.method === 'count') value = positive.length;
-    if (c.method === 'days') value = dates.length;
-    if (c.method === 'event') value = positive.length ? 1 : 0;
-    if (c.method === 'average') {
-      const byDate = new Map(); for (const e of events) byDate.set(e.date, (byDate.get(e.date) || 0) + e.value);
-      value = byDate.size ? [...byDate.values()].reduce((a, b) => a + b, 0) / byDate.size : null;
-    }
-    if (['streak', 'max_streak'].includes(c.method)) {
-      let best = 0, run = 0, previous = null;
-      for (const date of dates) { run = previous && shiftDate(previous, 1) === date ? run + 1 : 1; best = Math.max(best, run); previous = date; }
-      // Current streak must end on the evaluation date (or explicit period end).
-      value = c.method === 'max_streak' ? best : previous === (c.to && c.to < ctx.today ? c.to : ctx.today) ? run : 0;
-    }
-  }
-  if (!Number.isFinite(value)) return { ...base, message: 'Нет данных для расчёта' };
-  const metNow = compare(value, c.operator, c.target, c.upper);
-  const waiting = metric.kind === 'events' && ['<=', '<', 'range'].includes(c.operator) && c.to >= ctx.today;
-  const met = metNow && !waiting;
-  // Upper bounds and ranges have a pass/fail state, never an inverted progress bar.
-  const percent = ['>=', '>'].includes(c.operator) && c.target > 0 ? Math.min(met ? 100 : 99.9, Math.max(0, value / c.target * 100)) : null;
-  return { ...base, value, percent, met, state: waiting ? 'pending' : met ? 'met' : 'unmet', sampleCount,
-    target: c.target, upper: c.upper, operator: c.operator, message: waiting ? 'Окончательная проверка после окончания периода' : metric.kind === 'events' && !sampleCount ? 'За период нет записанных событий' : '' };
-}
-function evaluateTree(node, level, registry, ctx) {
-  if (node.kind !== 'group') return evaluateCondition(node, level, registry, ctx);
-  const children = node.children.map(child => evaluateTree(child, level, registry, ctx));
-  const met = children.length > 0 && (node.op === 'OR' ? children.some(c => c.met) : children.every(c => c.met));
-  const values = children.map(c => c.met ? 100 : c.percent ?? 0);
-  return { id: node.id, kind: 'group', op: node.op, met, children, percent: !values.length ? 0 : node.op === 'OR' ? Math.max(...values) : values.reduce((a, b) => a + b, 0) / values.length };
-}
-function evaluateMap(map, registry, ctx) {
-  const levels = map.levels.map(level => {
-    if (level.status === 'completed') return { id: level.id, status: 'completed', result: level.completion.result };
-    if (!level.activatedAt) return { id: level.id, status: 'locked', result: null };
-    const result = evaluateTree(level.conditions, level, registry, ctx);
-    return { id: level.id, status: result.met ? 'ready' : 'active', result };
-  });
-  const done = levels.filter(l => l.status === 'completed').length;
-  const active = levels.find(l => ['active', 'ready'].includes(l.status));
-  return { levels, percent: levels.length ? Math.round((done + (active?.result?.percent || 0) / 100) / levels.length * 100) : 0,
-    status: map.archived ? 'archived' : done === levels.length && levels.length ? 'completed' : map.startedAt ? 'active' : 'draft' };
-}
-const newGroup = () => ({ id: id('group'), kind: 'group', op: 'AND', children: [] });
-const newLevel = () => ({ id: id('level'), name: 'Новый уровень', description: '', status: 'locked', activatedAt: null, completedAt: null, conditions: newGroup() });
-const newMap = () => ({ id: id('roadmap'), name: 'Новая дорожная карта', description: '', icon: '🗺️', color: '#7c6fda', deadline: '', startedAt: null, archived: false, levels: [newLevel()] });
-class RoadmapService {
-  constructor(store, helpers = {}, clock = () => new Date()) { this.helpers = helpers; this.store = store; this.registry = createRegistry(helpers); this.clock = clock; this.listeners = new Set(); this.queue = Promise.resolve(); }
-  async init() { return this.reload(); }
-  async reload() {
-    const path = this.path();
-    try {
-      const text = await this.store.a.exists(path) ? await this.store.a.read(path) : null;
-      this.storageText = text;
-      this.store.roadmapsData = text === null ? { schemaVersion: 1, maps: [] } : JSON.parse(text);
-      if (this.store.roadmapsData.schemaVersion !== 1 || !Array.isArray(this.store.roadmapsData.maps)) throw new Error('Неизвестный формат дорожных карт');
-      this.loadError = null;
-    } catch (error) {
-      this.loadError = new Error('Не удалось загрузить roadmaps.json: ' + error.message);
-      this.store.roadmapsData = null; // Preserve the original file; never replace corruption with an empty map.
-    }
-  }
-  path() { return this.store.base + '/roadmaps.json'; }
-  get maps() { if (this.loadError) throw this.loadError; return this.store.roadmapsData.maps; }
-  subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
-  invalidate() { for (const fn of this.listeners) fn(); }
-  async context() {
-    if (this.loadError) throw this.loadError;
-    const a = this.store.a, base = this.store.base;
-    const read = async (name, fallback) => await a.exists(base + '/' + name) ? JSON.parse(await a.read(base + '/' + name)) : clone(fallback);
-    const [ref, work, rewards, courses, listing] = await Promise.all([
-      read('reference.json', this.store.ref), read('workItems.json', this.store.work || { items: [] }),
-      read('rewards.json', this.store.rewardsData || {}), read('courses.json', this.store.coursesData || { courses: [] }), a.list(base + '/journal')
-    ]);
-    for (const key of ['habits', 'activities', 'substances', 'skills', 'goals', 'finCategories', 'achievements', 'synergyRules']) if (!Array.isArray(ref[key])) ref[key] = [];
-    const days = [];
-    for (const path of listing.files.filter(p => /\/\d{4}-\d{2}-\d{2}\.json$/.test(p)).sort()) {
-      const raw = JSON.parse(await a.read(path));
-      const date = path.split('/').pop().slice(0, -5);
-      if (!isDate(date)) throw new Error('Некорректная дата журнала: ' + date);
-      if (date > dateKey(this.clock())) continue;
-      days.push({ state: {}, habitLogs: [], activityLogs: [], substanceLogs: [], meals: [], financeLogs: [], ...raw, date });
-    }
-    return { ref, work, rewards, courses, days, today: dateKey(this.clock()) };
-  }
-  async persist(data, expectedText = this.storageText) {
-    if (this.loadError) throw this.loadError;
-    const current = await this.store.a.exists(this.path()) ? await this.store.a.read(this.path()) : null;
-    if (current !== expectedText) throw new Error('roadmaps.json изменён извне. Обновите экран и повторите действие.');
-    const text = JSON.stringify(data, null, 2);
-    await this.store.a.write(this.path(), text);
-    this.storageText = text; this.store.roadmapsData = data; this.invalidate();
-  }
-  transaction(fn) {
-    const job = this.queue.then(async () => { await this.reload(); if (this.loadError) throw this.loadError; const expected = this.storageText; const data = clone(this.store.roadmapsData); const result = await fn(data); await this.persist(data, expected); return result; });
-    this.queue = job.catch(() => {}); return job;
-  }
-  setTaskDone(taskId, done) {
-    const job = this.queue.then(async () => {
-      const ctx = await this.context(), work = clone(ctx.work);
-      const task = work.items.find(item => item.id === taskId && item.kind === 'task');
-      if (!task) throw new Error('Дело удалено или недоступно');
-      if (done && task.status !== 'done' && task.minStatRequirement && (!this.helpers.canCompleteTask || !await this.helpers.canCompleteTask(task))) throw new Error('Не выполнено требование к характеристике для этого дела');
-      if (done && task.status !== 'done') {
-        task.status = 'done'; task.doneAt = ctx.today; task.completedDate = ctx.today;
-      } else if (!done && task.status === 'done') {
-        task.status = 'in_progress'; delete task.doneAt; delete task.completedDate;
-      } else return;
-      const previous = this.store.work;
-      this.store.work = work;
-      try { await this.store.saveWorkItems(); }
-      catch (error) { this.store.work = previous; throw error; }
-      this.invalidate();
-    });
-    this.queue = job.catch(() => {}); return job;
-  }
-  async saveMap(draft) {
-    return this.transaction(async data => {
-      const current = data.maps.find(m => m.id === draft.id);
-      const ctx = await this.context();
-      if (!draft.name.trim() || !draft.levels.length) throw new Error('Нужны название и хотя бы один уровень');
-      if (draft.deadline && !isDate(draft.deadline)) throw new Error('Проверьте срок');
-      if (!/^#[0-9a-f]{6}$/i.test(draft.color)) throw new Error('Проверьте цвет');
-      if (current?.startedAt) {
-        if (JSON.stringify(current.levels) !== JSON.stringify(draft.levels)) throw new Error('Условия запущенной карты защищены. Дублируйте карту для изменения.');
-        for (const key of ['name', 'description', 'icon', 'color', 'deadline']) current[key] = draft[key];
-      } else {
-        const ids = new Set();
-        for (const level of draft.levels) {
-          if (!level.name.trim() || !level.id || ids.has(level.id)) throw new Error('Проверьте названия и уровни');
-          ids.add(level.id);
-          const errors = validateTree(level.conditions, this.registry, ctx);
-          if (errors.length) throw new Error(level.name + ': ' + errors.join('; '));
-        }
-        const clean = clone(draft); clean.startedAt = null; clean.archived = current?.archived || false;
-        for (const l of clean.levels) { l.status = 'locked'; l.activatedAt = null; l.completedAt = null; delete l.baselines; delete l.completion; }
-        if (current) data.maps[data.maps.indexOf(current)] = clean; else data.maps.push(clean);
-      }
-    });
-  }
-  async activate(level, ctx) {
-    const errors = validateTree(level.conditions, this.registry, ctx);
-    if (errors.length) throw new Error(errors.join('; '));
-    level.activatedAt = this.clock().toISOString(); level.activationDate = dateKey(this.clock()); level.status = 'active';
-    level.baselines = snapshotTree(level.conditions, this.registry, ctx);
-  }
-  start(mapId) { return this.transaction(async data => {
-    const map = data.maps.find(m => m.id === mapId); if (!map || map.startedAt || map.archived) throw new Error('Карта недоступна для запуска');
-    if (!map.levels.length) throw new Error('Добавьте уровни');
-    const ctx = await this.context(); await this.activate(map.levels[0], ctx); map.startedAt = this.clock().toISOString();
-  }); }
-  complete(mapId, levelId) { return this.transaction(async data => {
-    const map = data.maps.find(m => m.id === mapId); if (!map || map.archived) throw new Error('Карта недоступна');
-    const index = map.levels.findIndex(l => l.id === levelId), level = map.levels[index];
-    if (!level || level.status === 'completed' || !level.activatedAt || map.levels.slice(0, index).some(l => l.status !== 'completed')) throw new Error('Уровень заблокирован или завершён');
-    const ctx = await this.context(), result = evaluateTree(level.conditions, level, this.registry, ctx);
-    if (!result.met) throw new Error('Условия ещё не выполнены');
-    // Next activation and completion share one consistent data snapshot and one write.
-    if (map.levels[index + 1]) await this.activate(map.levels[index + 1], ctx);
-    level.status = 'completed'; level.completedAt = this.clock().toISOString();
-    level.completion = { completedAt: level.completedAt, conditions: clone(level.conditions), result: clone(result) };
-  }); }
-  duplicate(mapId) { return this.transaction(data => {
-    const original = data.maps.find(m => m.id === mapId); if (!original) throw new Error('Карта не найдена');
-    const copy = clone(original); copy.id = id('roadmap'); copy.name += ' (копия)'; copy.startedAt = null; copy.archived = false;
-    for (const level of copy.levels) { level.id = id('level'); level.status = 'locked'; level.activatedAt = null; level.completedAt = null; delete level.activationDate; delete level.baselines; delete level.completion; for (const n of walkNodes(level.conditions)) n.id = id(n.kind); }
-    data.maps.push(copy); return copy.id;
-  }); }
-  archive(mapId) { return this.transaction(data => { const map = data.maps.find(m => m.id === mapId); if (!map) throw new Error('Карта не найдена'); map.archived = !map.archived; }); }
-  remove(mapId) { return this.transaction(data => { data.maps = data.maps.filter(m => m.id !== mapId); }); }
-}
-function* walkNodes(node) { yield node; if (node.kind === 'group') for (const child of node.children) yield* walkNodes(child); }
 
-function createRoadmapModal(Modal, Notice) {
-  const statusName = { draft: 'Не запущена', active: 'В работе', ready: 'Готов к завершению', locked: 'Заблокирован', completed: 'Завершён', archived: 'В архиве' };
-  return class RoadmapsModal extends Modal {
-    constructor(app, service) { super(app); this.service = service; this.mapId = null; this.revision = 0; this.busy = false; }
-    onOpen() { this.contentEl.addClass('lt', 'lt-roadmaps'); this.off = this.service.subscribe(() => { if (!this.draft) this.render(); }); this.timer = setInterval(() => { if (!this.draft) this.render(); }, 60000); this.render(); }
-    onClose() { this.off?.(); clearInterval(this.timer); this.revision++; }
-    button(parent, text, action, disabled = false) {
-      const b = parent.createEl('button', { text }); b.disabled = disabled;
-      b.onclick = async () => {
-        if (this.busy) return;
-        this.busy = true; b.disabled = true;
-        try { await action(); } catch (error) { new Notice(error.message, 10000); }
-        finally { this.busy = false; if (b.isConnected) b.disabled = disabled; }
-      };
-      return b;
-    }
-    select(parent, label, value, options, onChange) {
-      const row = parent.createEl('label', { cls: 'lt-rm-field' }); row.createEl('span', { text: label });
-      const select = row.createEl('select');
-      for (const [key, text] of options) select.createEl('option', { value: key, text });
-      select.value = value ?? ''; select.onchange = () => onChange(select.value); return select;
-    }
-    input(parent, label, value, change, type = 'text') {
-      const row = parent.createEl('label', { cls: 'lt-rm-field' }); row.createEl('span', { text: label });
-      const input = row.createEl(type === 'textarea' ? 'textarea' : 'input', type === 'textarea' ? {} : { type });
-      input.value = value ?? ''; input.oninput = () => change(type === 'number' ? (input.value.trim() ? Number(input.value) : null) : input.value); return input;
-    }
-    async render() {
-      if (this.draft) return this.renderEditor();
-      const revision = ++this.revision;
-      try {
-        await this.service.reload();
-        const ctx = await this.service.context();
-        if (revision !== this.revision || this.draft) return;
-        this.ctx = ctx; const el = this.contentEl; el.empty();
-        const bar = el.createDiv({ cls: 'lt-actions-bar' }); bar.createEl('h2', { text: '🗺️ Дорожные карты' });
-        this.button(bar, '+ Создать', () => { this.draft = newMap(); this.renderEditor(); });
-        this.button(bar, 'Обновить', () => this.render());
-        if (this.mapId) this.renderDetail(el, ctx); else this.renderList(el, ctx);
-      } catch (error) {
-        if (revision !== this.revision) return;
-        this.contentEl.empty(); this.contentEl.createDiv({ cls: 'lt-notice', text: 'Не удалось прочитать данные: ' + error.message });
-        this.button(this.contentEl, 'Повторить', () => this.render());
-      }
-    }
-    renderList(el, ctx) {
-      if (!this.service.maps.length) el.createEl('p', { text: 'Создайте карту, добавьте уровни и условия, затем запустите её.' });
-      for (const map of this.service.maps) {
-        const view = evaluateMap(map, this.service.registry, ctx);
-        const card = el.createDiv({ cls: 'lt-rm-card' }); card.style.borderLeftColor = map.color;
-        card.createEl('h3', { text: (map.icon || '🗺️') + ' ' + map.name });
-        card.createEl('p', { text: map.description || '' });
-        const index = view.levels.findIndex(l => ['active', 'ready'].includes(l.status));
-        card.createDiv({ text: `${statusName[view.status]} · ${view.percent}%` + (index >= 0 ? ' · ' + map.levels[index].name : '') });
-        this.progress(card, view.percent);
-        this.button(card, 'Открыть', () => { this.mapId = map.id; this.render(); });
-      }
-    }
-    progress(el, value) { const p = el.createEl('progress'); p.max = 100; p.value = value; p.setAttribute('aria-label', 'Прогресс ' + Math.round(value) + '%'); }
-    renderDetail(el, ctx) {
-      const map = this.service.maps.find(m => m.id === this.mapId);
-      if (!map) { this.mapId = null; return this.render(); }
-      const view = evaluateMap(map, this.service.registry, ctx);
-      const actions = el.createDiv({ cls: 'lt-rm-actions' });
-      this.button(actions, '← Все карты', () => { this.mapId = null; this.render(); });
-      this.button(actions, 'Редактировать', () => { this.draft = clone(map); this.renderEditor(); });
-      this.button(actions, 'Дублировать', async () => { this.mapId = await this.service.duplicate(map.id); await this.render(); });
-      this.button(actions, map.archived ? 'Из архива' : 'В архив', () => this.service.archive(map.id));
-      const del = this.button(actions, 'Удалить', async () => {
-        if (!del.dataset.armed) { del.dataset.armed = '1'; del.setText('Удалить навсегда?'); return; }
-        await this.service.remove(map.id); this.mapId = null; await this.render();
-      });
-      el.createEl('h2', { text: (map.icon || '🗺️') + ' ' + map.name });
-      el.createEl('p', { text: map.description });
-      el.createDiv({ text: `${statusName[view.status]} · ${view.percent}%` + (map.deadline ? ' · Срок: ' + map.deadline : '') });
-      this.progress(el, view.percent);
-      if (!map.startedAt && !map.archived) this.button(el, 'Запустить дорожную карту', () => this.service.start(map.id));
-      for (let i = 0; i < map.levels.length; i++) {
-        const level = map.levels[i], state = view.levels[i];
-        const box = el.createEl('details', { cls: 'lt-rm-level lt-rm-' + state.status });
-        box.open = ['active', 'ready'].includes(state.status);
-        box.createEl('summary', { text: `${i + 1}. ${level.name} · ${statusName[state.status]}` });
-        box.createEl('p', { text: level.description });
-        if (level.activatedAt) box.createDiv({ cls: 'lt-description', text: 'Активирован: ' + new Date(level.activatedAt).toLocaleString() });
-        if (level.completedAt) box.createDiv({ cls: 'lt-description', text: 'Завершён: ' + new Date(level.completedAt).toLocaleString() + ' · Результат зафиксирован' });
-        this.renderResult(box, level.conditions, state.result, ctx, state.status !== 'completed');
-        if (state.status === 'locked') box.createDiv({ cls: 'lt-notice', text: i ? 'Откроется после выполнения условий и подтверждения завершения предыдущего уровня. Прогресс ещё не засчитывается.' : 'Откроется после запуска карты.' });
-        if (state.status === 'active') box.createDiv({ cls: 'lt-description', text: 'Выполните логическую структуру условий. Для открытия следующего уровня потребуется подтверждение.' });
-        if (['active', 'ready'].includes(state.status)) this.button(box, 'Завершить уровень', () => this.service.complete(map.id, level.id), state.status !== 'ready' || map.archived);
-      }
-    }
-    renderResult(el, node, result, ctx, editableTasks = true) {
-      if (node.kind === 'group') {
-        const group = el.createDiv({ cls: 'lt-rm-group' });
-        group.createDiv({ text: (node.op === 'AND' ? 'Все условия (AND)' : 'Любое условие (OR)') + (result?.met ? ' ✓' : '') });
-        node.children.forEach((child, i) => this.renderResult(group, child, result?.children?.[i], ctx, editableTasks)); return;
-      }
-      const metric = this.service.registry.get(node.metric);
-      const row = el.createDiv({ cls: 'lt-rm-condition' });
-      const entity = metric?.entities?.(ctx).find(x => x.id === node.entityId);
-      row.createEl('strong', { text: node.name || metric?.label || node.metric });
-      if (node.entityId) row.createDiv({ text: result?.entityName || entity?.name || entity?.title || '(объект удалён)' });
-      row.createDiv({ text: `${result?.met ? '✓' : result?.state === 'missing' ? '?' : '○'} ${result?.value == null ? '—' : Math.round(result.value * 100) / 100} ${result?.unit || methodUnit(metric, node)} / ${OPS[node.operator] || node.operator} ${node.target}${node.operator === 'range' ? '…' + node.upper : ''}` });
-      row.createDiv({ cls: 'lt-description', text: `${MODES[node.mode]} · ${METHODS[node.method]}${node.from ? ' · с ' + node.from : ''}${node.to ? ' · по ' + node.to : ''}` });
-      if (result?.percent != null) this.progress(row, result.percent);
-      if (result?.message) row.createDiv({ cls: 'lt-notice', text: result.message });
-      if (editableTasks && node.metric.startsWith('task.')) {
-        const tasks = ctx.work.items.filter(item => item.kind === 'task' && (!node.entityId || item.id === node.entityId));
-        for (const task of tasks) {
-          const label = row.createEl('label', { cls: 'lt-row' });
-          const check = label.createEl('input', { type: 'checkbox' }); check.checked = task.status === 'done';
-          label.createEl('span', { text: task.name || '(без названия)' });
-          check.onchange = async () => {
-            if (this.busy) { check.checked = task.status === 'done'; return; }
-            this.busy = true; check.disabled = true;
-            try { await this.service.setTaskDone(task.id, check.checked); }
-            catch (error) { new Notice(error.message, 10000); }
-            finally { this.busy = false; await this.render(); }
-          };
-        }
-        if (!result) row.createDiv({ cls: 'lt-description', text: 'Отметка меняет само дело. Выполнение до активации уровня не засчитывается в режим «После активации».' });
-      }
-    }
-    renderEditor() {
-      ++this.revision;
-      const el = this.contentEl; el.empty(); const draft = this.draft;
-      el.createEl('h2', { text: 'Редактор дорожной карты' });
-      const actions = el.createDiv({ cls: 'lt-rm-actions' });
-      this.button(actions, 'Сохранить', async () => { await this.service.saveMap(draft); this.mapId = draft.id; this.draft = null; await this.render(); });
-      this.button(actions, 'Отмена', () => { this.draft = null; this.render(); });
-      this.input(el, 'Название', draft.name, v => draft.name = v);
-      this.input(el, 'Описание', draft.description, v => draft.description = v, 'textarea');
-      this.input(el, 'Иконка', draft.icon, v => draft.icon = v);
-      this.input(el, 'Цвет', draft.color, v => draft.color = v, 'color');
-      this.input(el, 'Срок (необязательно)', draft.deadline, v => draft.deadline = v, 'date');
-      if (draft.startedAt) {
-        el.createDiv({ cls: 'lt-notice', text: 'Карта уже запущена. Уровни и условия защищены от изменения истории. Можно менять оформление или дублировать карту для новых условий.' });
-        return;
-      }
-      el.createDiv({ cls: 'lt-notice', text: '«После активации» исключает уже записанный прогресс, включая день старта. Стрики считаются внутри периода уровня. Среднее — по записанным дням; дни без журнала в среднее не входят. Единицы объёма активности должны совпадать с её справочником.' });
-      for (let index = 0; index < draft.levels.length; index++) {
-        const level = draft.levels[index], box = el.createDiv({ cls: 'lt-rm-card' });
-        box.createEl('h3', { text: 'Уровень ' + (index + 1) });
-        this.input(box, 'Название', level.name, v => level.name = v);
-        this.input(box, 'Описание', level.description, v => level.description = v, 'textarea');
-        this.reorder(box, draft.levels, index);
-        this.renderTreeEditor(box, level.conditions);
-      }
-      this.button(el, '+ Уровень', () => { draft.levels.push(newLevel()); this.renderEditor(); });
-    }
-    reorder(el, array, index) {
-      const bar = el.createDiv({ cls: 'lt-rm-actions' });
-      this.button(bar, '↑', () => { [array[index - 1], array[index]] = [array[index], array[index - 1]]; this.renderEditor(); }, index === 0);
-      this.button(bar, '↓', () => { [array[index + 1], array[index]] = [array[index], array[index + 1]]; this.renderEditor(); }, index === array.length - 1);
-      this.button(bar, 'Убрать', () => { array.splice(index, 1); this.renderEditor(); });
-    }
-    renderTaskPicker(parent, group) {
-      const box = parent.createDiv({ cls: 'lt-rm-card' });
-      box.createEl('strong', { text: 'Выберите дела для уровня' });
-      const selected = new Set();
-      const tasks = this.ctx.work.items.filter(item => item.kind === 'task');
-      if (!tasks.length) box.createEl('p', { text: 'Дел пока нет. Добавьте их в разделе «Дела и идеи».' });
-      for (const task of tasks) {
-        const label = box.createEl('label', { cls: 'lt-row' });
-        const check = label.createEl('input', { type: 'checkbox' });
-        label.createEl('span', { text: task.name || '(без названия)' });
-        check.onchange = () => { if (check.checked) selected.add(task.id); else selected.delete(task.id); };
-      }
-      this.button(box, 'Добавить выбранные дела', () => {
-        for (const taskId of selected) {
-          if (group.children.some(c => c.kind === 'condition' && c.metric === 'task.completed' && c.entityId === taskId)) continue;
-          group.children.push({ id: id('condition'), kind: 'condition', name: '', metric: 'task.completed', entityId: taskId, method: 'event', mode: 'since_activation', operator: '>=', target: 1 });
-        }
-        this.renderEditor();
-      });
-      this.button(box, 'Отмена выбора', () => this.renderEditor());
-    }
-    defaultCondition() {
-      const metric = this.service.registry.list()[0];
-      return { id: id('condition'), kind: 'condition', name: '', metric: metric.key, method: metric.methods[0], mode: 'since_activation', entityId: '', operator: '>=', target: 1 };
-    }
-    renderTreeEditor(el, node, depth = 0) {
-      const group = el.createDiv({ cls: 'lt-rm-group' });
-      if (node.kind === 'group') {
-        this.select(group, 'Логика группы', node.op, [['AND', 'Все (AND)'], ['OR', 'Любое (OR)']], v => node.op = v);
-        node.children.forEach((child, index) => {
-          const wrap = group.createDiv(); this.reorder(wrap, node.children, index); this.renderTreeEditor(wrap, child, depth + 1);
-        });
-        this.button(group, '+ Дела', () => this.renderTaskPicker(group, node));
-        this.button(group, '+ Условие', () => { node.children.push(this.defaultCondition()); this.renderEditor(); });
-        this.button(group, '+ Группа AND/OR', () => { node.children.push(newGroup()); this.renderEditor(); }, depth >= 10);
-        return;
-      }
-      const registry = this.service.registry, metric = registry.get(node.metric);
-      this.input(group, 'Название условия', node.name, v => node.name = v);
-      this.select(group, 'Источник', metric?.source, [...new Set(registry.list().map(m => m.source))].map(s => [s, s]), source => {
-        const next = registry.list().find(m => m.source === source); this.changeMetric(node, next); this.renderEditor();
-      });
-      this.select(group, 'Показатель', node.metric, registry.list().filter(m => m.source === metric?.source).map(m => [m.key, m.label]), key => { this.changeMetric(node, registry.get(key)); this.renderEditor(); });
-      if (!metric) return;
-      if (metric.collection) this.select(group, 'Объект', node.entityId || '', [['', metric.requireEntity ? 'Выберите объект…' : 'Все объекты'], ...metric.entities(this.ctx).map(x => [x.id, x.name || x.title || '(без названия)'])], v => node.entityId = v);
-      if (metric.statuses) this.select(group, 'Статус', node.status, metric.statuses.map(s => [s, ({ backlog: 'Ожидает', in_progress: 'В работе', done: 'Выполнено', dropped: 'Отброшено', active: 'Активна', achieved: 'Достигнута', completed: 'Завершена' })[s]]), v => node.status = v);
-      if (metric.slots) this.select(group, 'Приём пищи', node.slot || '', [['', 'Все'], ...metric.slots.map(s => [s, ({ breakfast: 'Завтрак', lunch: 'Обед', dinner: 'Ужин', snack: 'Перекус' })[s]])], v => node.slot = v);
-      if (metric.calorieFilter) { this.input(group, 'Минимум ккал за день', node.filterMin, v => node.filterMin = v, 'number'); this.input(group, 'Максимум ккал за день', node.filterMax, v => node.filterMax = v, 'number'); }
-      if (node.metric === 'substance.taken') group.createDiv({ cls: 'lt-notice', text: 'Учитываются только дни с отметкой приёма, не дозы и не число приёмов за день. Следуйте назначенной схеме; трекер её не задаёт.' });
-      if (node.metric === 'skill.level') group.createDiv({ cls: 'lt-description', text: 'Существующие ступени: 0 Новичок, 1 Начинающий, 2 Практик, 3 Опытный, 4 Профессионал, 5 Эксперт, 6 Мастер, 7 Легенда.' });
-      this.select(group, 'Способ подсчёта', node.method, metric.methods.map(m => [m, METHODS[m]]), v => {
-        node.method = v; if (metric.kind === 'scalar') node.mode = v === 'delta' ? 'since_activation' : 'absolute'; this.renderEditor();
-      });
-      if (metric.kind === 'events') this.select(group, 'Режим', node.mode, Object.entries(MODES), v => node.mode = v);
-      else group.createDiv({ cls: 'lt-description', text: MODES[node.mode] });
-      this.select(group, 'Сравнение', node.operator, Object.entries(OPS), v => { node.operator = v; this.renderEditor(); });
-      this.input(group, 'Цель (' + methodUnit(metric, node) + ')', node.target, v => node.target = v, 'number');
-      if (node.operator === 'range') this.input(group, 'Верхняя граница', node.upper, v => node.upper = v, 'number');
-      if (metric.kind === 'events') { this.input(group, 'С даты (необязательно)', node.from, v => node.from = v, 'date'); this.input(group, 'По дату включительно', node.to, v => node.to = v, 'date'); }
-    }
-    changeMetric(node, metric) {
-      Object.assign(node, { metric: metric.key, entityId: '', method: metric.methods[0], mode: metric.kind === 'scalar' ? 'absolute' : 'since_activation', status: metric.statuses?.includes('done') ? 'done' : metric.statuses?.[0], slot: '', filterMin: 0, filterMax: 2500 });
-    }
-  };
-}
-module.exports = { skillHoursForDay, MetricRegistry, createRegistry, validateTree, evaluateCondition, evaluateTree, evaluateMap, snapshotTree, newMap, newLevel, newGroup, RoadmapService, createRoadmapModal };
-
-return module.exports;
-})();
-/* ROADMAPS_BUNDLE_END */
 
 /* ---------- даты ---------- */
 const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -606,8 +27,8 @@ const WD = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'];
 
 /* ---------- словари метрик ---------- */
 const STATS = [['intelligence','ИНТ'],['strength','СИЛ'],['endurance','ВЫН'],['charisma','ХАР'],['health','ЗД'],['energy','ЭН']];
-const STATES = [['friction','Трение'],['focus','Фокус'],['attention','Внимание'],['thinkingSpeed','Скорость'],['energyState','Энергия'],['mood','Настроение']];
-const MEALS = [['breakfast','З'],['lunch','О'],['dinner','У'],['snack','П']];
+const STATES = [['mood','Настроение']];
+const MEALS = [['breakfast','Завтрак'],['lunch','Обед'],['dinner','Ужин'],['snack','Перекус']];
 const zeroStats = () => Object.fromEntries(STATS.map(([k]) => [k, 0]));
 const fmtStats = e => STATS.filter(([k]) => (e || {})[k]).map(([k, l]) => `${l}${e[k] > 0 ? '+' : ''}${e[k]}`).join(' ') || '—';
 const fmtH = h => (Math.round(h * 100) / 100) + ' ч';
@@ -786,10 +207,10 @@ let lvl = 0;
 while (lvl < 999 && statRequired(lvl + 1, config) <= total) lvl++;
 return lvl;
 }
-async function computeTotalStats(store) {
+async function computeTotalStats(store, dates) {
 const total = zeroStats();
 
-for (const d of await store.listDays()) {
+for (const d of dates ?? await store.listDays()) {
 const day = await store.loadDay(d);
 const s = computeDayStats(store.ref, day).stats;
 for (const [k] of STATS) total[k] += s[k];
@@ -840,8 +261,7 @@ levelingConfig: { ...DEFAULT_LEVELING_CONFIG }
 /* ---------- XP за действия ---------- */
 const XP_REWARDS = {
 habit: 10,
-task: 20,
-idea: 20,
+course: 20,
 goalBase: 40
 };
 
@@ -890,37 +310,6 @@ remaining: xpRequiredForLevel(1, cfg) - totalXP
 };
 }
 
-/* ---------- Расчет общего XP игрока ---------- */
-function calculateTotalXP(store, journalData) {
-let totalXP = 0;
-Object.values(journalData).forEach(day => {
-if (day.habitLogs) {
-day.habitLogs.forEach(log => {
-if (log.done) totalXP += XP_REWARDS.habit;
-});
-}
-if (day.completedWorkItems) {
-  day.completedWorkItems.forEach(item => {
-    if (item.kind === 'task') {
-      totalXP += XP_REWARDS.task;
-    } else if (item.kind === 'idea') {
-      totalXP += XP_REWARDS.idea;
-    }
-  });
-}
-});
-if (store.ref && store.ref.goals) {
-store.ref.goals.forEach(goal => {
-if ((goal.status === 'completed' || goal.status === 'achieved') && goal.completedAt) {
-const startDate = parseISO(goal.start);
-const endDate = parseISO(goal.completedAt);
-const days = Math.ceil((endDate - startDate) / (1000 * 60 * 60 * 24)) + 1;
-totalXP += XP_REWARDS.goalBase * Math.max(1, days);
-}
-});
-}
-return totalXP;
-}
 
 /* ---------- стартовые данные ---------- */
 function seedReference() {
@@ -943,15 +332,6 @@ finCategories: [
 achievements: []
 };
 }
-function seedWorkItems() {
-return {
-schemaVersion: 1,
-items: [
-{ id: 'wi1', kind: 'task', name: 'Сделать отчёт', description: '', effects: zeroStats(), status: 'backlog', createdAt: iso(new Date()) },
-{ id: 'wi2', kind: 'idea', name: 'Приложение для трекинга сна', description: '', effects: zeroStats(), status: 'backlog', createdAt: iso(new Date()) }
-]
-};
-}
 
 /* ---------- Store ---------- */
 class Store {
@@ -960,8 +340,10 @@ this.app = app;
 this.a = app.vault.adapter;
 this.base = 'LifeTracker';
 this.ref = null;
-this.work = null;
+this.legacyXP = new Map();
+this.dayWrites = Promise.resolve();
 this.cache = {};
+this.syncedDays = new WeakSet();
 this.rewardsData = null;
 this.coursesData = null;
 }
@@ -974,9 +356,18 @@ if (!this.ref.finCategories) this.ref.finCategories = seedReference().finCategor
 if (!this.ref.achievements) this.ref.achievements = [];
 if (!this.ref.schemaVersion || this.ref.schemaVersion < 2) { this.ref.schemaVersion = 2; await this.saveRef(); }
 else if (!await this.a.exists(p)) await this.saveRef();
-const wp = this.base + '/workItems.json';
-this.work = await this.a.exists(wp) ? JSON.parse(await this.a.read(wp)) : seedWorkItems();
-if (!await this.a.exists(wp)) await this.saveWorkItems();
+// Учитываем уже заработанный опыт без изменения старого файла.
+const legacyPath = this.base + '/workItems.json';
+if (await this.a.exists(legacyPath)) {
+  try {
+    const { items } = JSON.parse(await this.a.read(legacyPath));
+    for (const item of items || []) {
+      if (item.status === 'done' && ['task', 'idea'].includes(item.kind)) {
+        this.legacyXP.set(item.completedDate, (this.legacyXP.get(item.completedDate) || 0) + 20);
+      }
+    }
+  } catch (error) { new Notice('Не удалось учесть архивный опыт: ' + error.message); }
+}
 const rp = this.base + '/rewards.json';
 let rawData = await this.a.exists(rp) ? JSON.parse(await this.a.read(rp)) : { ...DEFAULT_REWARDS_DATA };
 if (rawData.lastProcessedLevel === undefined) rawData.lastProcessedLevel = 0;
@@ -1000,23 +391,19 @@ if (!Array.isArray(this.coursesData.courses)) {
 if (!await this.a.exists(cp)) {
   await this.saveCourses();
 }
-const { RoadmapService } = LifeTrackerRoadmaps;
-this.roadmaps = new RoadmapService(this, { computeDayXP, getPlayerLevel, computeDayStats, computeCourseStats, courseXPTotal, courseProgress, dayCompletion, rewardTotals, STATS, STATES, canCompleteTask: async task => checkStatRequirement(task, computeDayStats(this.ref, await this.loadDay(iso(new Date()))).stats) });
-await this.roadmaps.init();
 }
 dayPath(d) { return this.base + '/journal/' + d + '.json'; }
-workPath() { return this.base + '/workItems.json'; }
 rewardsPath() { return this.base + '/rewards.json'; }
 coursesPath() { return this.base + '/courses.json'; }
 async saveCourses() {
   await this.a.write(this.coursesPath(), JSON.stringify(this.coursesData, null, 2));
-  this.roadmaps?.invalidate();
 }
 emptyDay(date) {
 return {
 schemaVersion: 1,
 date,
 state: Object.fromEntries(STATES.map(([k]) => [k, 5])),
+bodyWeightKg: null,
 comment: '',
 habitLogs: this.ref.habits.map(h => ({ habitId: h.id, done: false, hours: 0 })),
 activityLogs: this.ref.activities.map(a => ({ activityId: a.id, amount: 0 })),
@@ -1026,19 +413,31 @@ financeLogs: []
 };
 }
 async loadDay(date) {
-if (this.cache[date]) return this.cache[date];
-const day = await this.a.exists(this.dayPath(date)) ? JSON.parse(await this.a.read(this.dayPath(date))) : this.emptyDay(date);
+let day = this.cache[date];
+if (this.syncedDays.has(day)) return day;
+if (!day) {
+  const path = this.dayPath(date);
+  const data = await this.a.exists(path) ? JSON.parse(await this.a.read(path)) : {};
+  day = this.cache[date] ?? { ...this.emptyDay(date), ...data };
+}
 for (const h of this.ref.habits) if (!day.habitLogs.find(l => l.habitId === h.id)) day.habitLogs.push({ habitId: h.id, done: false, hours: 0 });
 for (const a of this.ref.activities) if (!day.activityLogs.find(l => l.activityId === a.id)) day.activityLogs.push({ activityId: a.id, amount: 0 });
 for (const s of this.ref.substances) if (!day.substanceLogs.find(l => l.substanceId === s.id)) day.substanceLogs.push({ substanceId: s.id, taken: false });
 for (const [slot] of MEALS) if (!day.meals.find(m => m.slot === slot)) day.meals.push({ slot, kcal: 0 });
 if (!day.financeLogs) day.financeLogs = [];
+day.state ??= {};
+this.syncedDays.add(day);
 this.cache[date] = day; return day;
 }
-async saveDay(date) { if (this.cache[date]) { await this.a.write(this.dayPath(date), JSON.stringify(this.cache[date], null, 2)); this.roadmaps?.invalidate(); } }
-async saveRef() { await this.a.write(this.base + '/reference.json', JSON.stringify(this.ref, null, 2)); this.cache = {}; this.roadmaps?.invalidate(); }
-async saveWorkItems() { await this.a.write(this.workPath(), JSON.stringify(this.work, null, 2)); this.roadmaps?.invalidate(); }
-async saveRewards() { await this.a.write(this.rewardsPath(), JSON.stringify(this.rewardsData, null, 2)); this.roadmaps?.invalidate(); }
+saveDay(date) {
+  if (!this.cache[date]) throw new Error('День не загружен');
+  const data = JSON.stringify(this.cache[date], null, 2);
+  const write = this.dayWrites.then(() => this.a.write(this.dayPath(date), data));
+  this.dayWrites = write.catch(() => {});
+  return write;
+}
+async saveRef() { await this.a.write(this.base + '/reference.json', JSON.stringify(this.ref, null, 2)); this.syncedDays = new WeakSet(); }
+async saveRewards() { await this.a.write(this.rewardsPath(), JSON.stringify(this.rewardsData, null, 2)); }
 async loadRewards() {
 const rp = this.rewardsPath();
 if (await this.a.exists(rp)) {
@@ -1054,13 +453,11 @@ this.rewardsData = rawData;
 this.rewardsData = { ...DEFAULT_REWARDS_DATA };
 }
 }
-async listDays() { try { const { files } = await this.a.list(this.base + '/journal'); return files.map(f => f.split('/').pop().replace('.json', '')).sort(); } catch (e) { return []; } }
+async listDays() { try { const { files } = await this.a.list(this.base + '/journal'); return files.filter(f => /\/\d{4}-\d{2}-\d{2}\.json$/.test(f)).map(f => f.split('/').pop().replace('.json', '')).sort(); } catch (e) { return []; } }
 }
 
 /* ---------- Экспорт всей сохранённой истории ---------- */
 async function exportAllTime(store) {
-if (store.roadmaps) await store.roadmaps.reload();
-if (store.roadmaps?.loadError) throw store.roadmaps.loadError;
 // Читаем журнал напрямую: loadDay добавляет современные справочники к старым дням.
 // Ошибки чтения не скрываем, чтобы неполная выгрузка не выглядела успешной.
 const { files } = await store.a.list(store.base + '/journal');
@@ -1077,7 +474,7 @@ const meta = {
   exportedAt: new Date().toISOString(),
   period: { from: days[0]?.date || null, to: days[days.length - 1]?.date || null },
   dayCount: days.length,
-  historyNote: 'Дневные записи содержат сохранённую историю. Справочники, цели, дела, навыки и награды — текущее состояние с имеющимися датами; история их изменений не велась.'
+  historyNote: 'Дневные записи содержат сохранённую историю. Справочники, цели, навыки и награды — текущее состояние с имеющимися датами; история их изменений не велась.'
 };
 const named = (logs, collection, key) => (logs || []).map(log => {
   const definition = (collection || []).find(item => item.id === log[key]);
@@ -1122,22 +519,20 @@ const exports = {
   'activities-food-substances.json': {
     ...meta, activities: ref.activities || [], substances: ref.substances || [],
     days: days.map(day => ({ date: day.date,
+      bodyWeightKg: day.bodyWeightKg ?? null, liftedKg: totalLifted(ref, { activityLogs: day.activityLogs || [] }),
       activities: named(day.activityLogs, ref.activities, 'activityId'),
       meals: day.meals || [], substances: named(day.substanceLogs, ref.substances, 'substanceId'),
       calories: dayKcal(ref, { meals: day.meals || [], activityLogs: day.activityLogs || [] })
     }))
   },
-  'goals-ideas-tasks-skills-rewards.json': {
+  'goals-skills-rewards.json': {
     ...meta, goals: ref.goals || [],
-    ideas: (store.work?.items || []).filter(item => item.kind === 'idea'),
-    tasks: (store.work?.items || []).filter(item => item.kind === 'task'),
     skills: ref.skills || [], achievements: ref.achievements || [], rewards: store.rewardsData,
-    days: days.map(day => ({ date: day.date, completedWorkItems: day.completedWorkItems || [],
+    days: days.map(day => ({ date: day.date,
       skillHours: skillHoursFor(ref, [{ ...day, habitLogs: day.habitLogs || [] }])
     })),
     skillHoursTotal: skillHoursFor(ref, days.map(day => ({ ...day, habitLogs: day.habitLogs || [] })))
   },
-  'roadmaps.json': { ...meta, ...(store.roadmapsData || { schemaVersion: 1, maps: [] }) },
   'habits.json': {
     ...meta, habits: ref.habits || [], synergyRules: ref.synergyRules || [],
     calculationNote: 'Проценты рассчитаны по сохранённым записям привычек. Пропущенный день или отсутствие привычки прерывает стрик. Калории и часы навыков рассчитаны по текущим справочникам.',
@@ -1159,7 +554,7 @@ return folder;
 async function notifyExport(store) {
 try {
   const folder = await exportAllTime(store);
-  new Notice('Экспорт готов: 5 JSON в папке хранилища ' + folder, 15000);
+  new Notice('Экспорт готов: 4 JSON в папке хранилища ' + folder, 15000);
 } catch (error) {
   console.error('LifeTracker: ошибка экспорта', error);
   new Notice('Не удалось завершить экспорт: ' + error.message, 15000);
@@ -1197,17 +592,17 @@ return { done, total, pct: Math.round((done / total) * 100) };
 }
 function skillHoursFor(ref, days) {
 const out = {};
-for (const sk of ref.skills || []) out[sk.id] = days.reduce((sum, day) => sum + LifeTrackerRoadmaps.skillHoursForDay(sk, day), 0);
+for (const sk of ref.skills || []) out[sk.id] = days.reduce((sum, day) => sum + skillHoursForDay(sk, day), 0);
 return out;
 }
-async function habitStreak(store, habitId, date) {
+async function habitStreak(store, habitId, date, dates) {
 let d = parseISO(date);
 const t = (await store.loadDay(iso(d))).habitLogs.find(x => x.habitId === habitId);
 if (!(t && t.done)) d = addDays(d, -1);
 let n = 0;
 for (let i = 0; i < 365; i++) {
 const key = iso(d);
-if (!await store.a.exists(store.dayPath(key))) break;
+if (!(dates ? dates.has(key) : await store.a.exists(store.dayPath(key)))) break;
 const l = (await store.loadDay(key)).habitLogs.find(x => x.habitId === habitId);
 if (l && l.done) { n++; d = addDays(d, -1); } else break;
 }
@@ -1263,7 +658,7 @@ for (const d of days) {
   const day = await store.loadDay(d);
   if (g.targetType === 'skill') {
     const sk = ref.skills.find(s => s.id === g.targetId);
-    if (sk) sum += LifeTrackerRoadmaps.skillHoursForDay(sk, day);
+    if (sk) sum += skillHoursForDay(sk, day);
   } else {
     for (const l of day.activityLogs) if (!g.targetId || l.activityId === g.targetId) sum += +l.amount || 0;
   }
@@ -1285,11 +680,10 @@ return { done, total, pct: total ? Math.round((done / total) * 100) : 0 };
 
 /* ---------- Compute: Опыт игрока ---------- */
 const XP_HABIT = XP_REWARDS.habit;
-const XP_TASK_IDEA = XP_REWARDS.task;
 const XP_GOAL_BASE = XP_REWARDS.goalBase;
 
-function computeDayXP(ref, day, workItems = []) {
-let xp = 0;
+function computeDayXP(ref, day, legacyXP = 0) {
+let xp = legacyXP;
 for (const h of ref.habits) {
 const l = day.habitLogs.find(x => x.habitId === h.id);
 if (l && l.done) xp += XP_HABIT;
@@ -1302,11 +696,6 @@ for (const a of ref.activities) {
 const l = day.activityLogs.find(x => x.activityId === a.id);
 if (l && l.amount > 0) xp += XP_HABIT;
 }
-for (const item of workItems) {
-if (item.status === 'done' && item.completedDate === day.date) {
-if (item.kind === 'task' || item.kind === 'idea') xp += XP_TASK_IDEA;
-}
-}
 for (const g of ref.goals || []) {
 if ((g.status === 'completed' || g.status === 'achieved') && g.completedDate === day.date) {
 const daysCount = g.start && g.end
@@ -1317,23 +706,22 @@ xp += XP_GOAL_BASE * daysCount;
 }
 return xp;
 }
-async function computeTotalXP(store) {
+async function computeTotalXP(store, dates) {
 let totalXP = 0;
 
-const days = await store.listDays();
-const workItems = store.work?.items || [];
+const days = dates ?? await store.listDays();
 
 for (const date of days) {
 const day = await store.loadDay(date);
-totalXP += computeDayXP(store.ref, day, workItems);
+totalXP += computeDayXP(store.ref, day, store.legacyXP?.get(date));
 }
 
 totalXP += courseXPTotal(store.coursesData?.courses || []);
 
 return totalXP;
 }
-async function getPlayerProgress(store) {
-const totalXP = await computeTotalXP(store);
+async function getPlayerProgress(store, dates) {
+const totalXP = await computeTotalXP(store, dates);
 const cfg = store.rewardsData?.levelingConfig || DEFAULT_LEVELING_CONFIG;
 return { ...getPlayerLevel(totalXP, cfg), totalXP };
 }
@@ -1389,7 +777,6 @@ moved.push(g);
 if (moved.length) {
 // пишем reference.json напрямую, чтобы не сбрасывать кэш дней
 await store.a.write(store.base + '/reference.json', JSON.stringify(ref, null, 2));
-store.roadmaps?.invalidate();
 await syncRewards(store); // выполненная цель = +1 🪙 и +1 слот
 new Notice(`🏆 Цель выполнена: ${moved.map(m => m.name).join(', ')} → Достижения`);
 }
@@ -1397,41 +784,37 @@ return moved;
 } catch (e) { return []; }
 }
 
-/* ---------- Проверка порога характеристики для задачи/идеи ---------- */
-function checkStatRequirement(item, currentStats) {
-if (!item || !item.minStatRequirement) return true;
-const req = item.minStatRequirement;
-const statValue = currentStats[req.stat] || 0;
-return statValue >= req.threshold;
+function weightInput(parent, day, onChange) {
+  const row = parent.createEl('label', { cls: 'lt-row' });
+  row.createEl('span', { cls: 'lt-name', text: 'Вес тела, кг' });
+  const field = row.createEl('input', { type: 'number', cls: 'lt-input', attr: { min: '0', step: 'any', inputmode: 'decimal', placeholder: '—' } });
+  field.value = day.bodyWeightKg ?? '';
+  field.addEventListener('change', () => {
+    day.bodyWeightKg = +field.value > 0 ? +field.value : null;
+    field.value = day.bodyWeightKg ?? '';
+    onChange();
+  });
 }
 
-/* ---------- Обязательные привычки ---------- */
-const isRequiredHabit = habit => habit.required !== false;
-function requiredHabitProgress(ref, day) {
-  const required = ref.habits.filter(isRequiredHabit);
-  const done = required.filter(h => (day.habitLogs || []).some(log => log.habitId === h.id && log.done)).length;
-  const needed = Math.ceil(required.length * 0.75);
-  return { done, total: required.length, needed, unlocked: done >= needed };
+function setAmount(log, activity, value) {
+  log.amount = Math.max(0, Number(value) || 0);
+  // Изменения справочника не должны менять уже записанный вес.
+  if (!log.amount) delete log.kgPerRep;
+  else log.kgPerRep ??= activity.kgPerRep || 0;
 }
-function setHabitDone(ref, day, habit, done) {
-  const log = day.habitLogs.find(log => log.habitId === habit.id);
-  if (!log) return false;
-  if (done && !log.done && !isRequiredHabit(habit) && !requiredHabitProgress(ref, day).unlocked) return false;
-  log.done = done;
-  return true;
+const rounded = n => Math.round(n * 100) / 100;
+function activitySummary(log, activity) {
+  const amount = +log.amount || 0;
+  const kg = log.kgPerRep ?? (amount ? 0 : activity?.kgPerRep ?? 0);
+  const lifted = amount * kg;
+  const kcal = Math.round((activity?.kcalPerUnit || 0) * amount);
+  return { lifted, text: (kg ? `${kg} кг × ${amount} = ${rounded(lifted)} кг · ` : '') + `−${kcal} ккал` };
 }
-function habitGateText(ref, day) {
-  const p = requiredHabitProgress(ref, day);
-  return `Обязательные: ${p.done}/${p.total}. Для необязательных нужно ${p.needed} (75%).`;
-}
-function updateHabitControl(cb, ref, day, habit) {
-  const log = day.habitLogs.find(log => log.habitId === habit.id);
-  cb.checked = !!log?.done;
-  cb.disabled = !isRequiredHabit(habit) && !log?.done && !requiredHabitProgress(ref, day).unlocked;
-  cb.title = cb.disabled ? habitGateText(ref, day) : '';
+function totalLifted(ref, day) {
+  return rounded(day.activityLogs.reduce((sum, log) =>
+    sum + activitySummary(log, ref.activities.find(a => a.id === log.activityId)).lifted, 0));
 }
 
-/* ---------- UI: ДЕНЬ ---------- */
 class DayModal extends Modal {
 constructor(app, store, date) { super(app); this.store = store; this.date = date; }
 async onOpen() {
@@ -1439,47 +822,59 @@ const { store, date } = this, ref = store.ref, day = await store.loadDay(date);
 const el = this.contentEl; el.addClass('lt');
 const actionsBar = el.createDiv({ cls: 'lt-actions-bar' });
 actionsBar.createEl('span', { text: `📅 ${date} · ${WD[(parseISO(date).getDay() + 6) % 7]}`, style: 'font-weight: 700; font-size: 16px; flex: 1;' });
-const saveBtnTop = actionsBar.createEl('button', { text: '💾 Сохранить', cls: 'mod-cta' });
-saveBtnTop.style.marginLeft = '8px';
-saveBtnTop.onclick = async () => { await store.saveDay(date); new Notice('Сохранено ✓'); };
-actionsBar.createEl('button', { text: 'Готово ✓', cls: 'mod-cta' }).onclick = async () => { await store.saveDay(date); this.close(); };
+const finish = actionsBar.createEl('button', { text: 'Сохранить и закрыть ✓', cls: 'mod-cta' });
 el.createEl('h2', { text: 'Трекер дня', style: 'margin-top: 8px;' });
 const footer = el.createDiv({ cls: 'lt-footer' });
 const footerText = () => {
   const r = computeDayStats(ref, day), k = dayKcal(ref, day), f = dayFinance(ref, day), c = dayCompletion(ref, day);
-  const xpToday = computeDayXP(ref, day, store.work?.items || []);
+  const xpToday = computeDayXP(ref, day, store.legacyXP?.get(date)) + courseXPTotal(store.coursesData.courses, date);
   return `🎯 ${c.pct}% (${c.done}/${c.total}) · ` + STATS.map(([key, lab]) => `${lab} ${r.stats[key]}`).join(' · ') +
     ` | ккал ${k.balance >= 0 ? '+' : ''}${k.balance}` +
     ` | ₽ ${f.balance >= 0 ? '+' : ''}${f.balance}` +
     (r.syn.length ? ` | синергии: ${r.syn.length} ✅` : '') +
     ` | ✨ +${xpToday} XP`;
 };
-// при каждом автосохранении проверяем, не выполнена ли какая-нибудь цель на 100%
-const save = debounce(() => { store.saveDay(date).then(() => checkCompletedGoals(store)); footer.setText(footerText() + ' · сохранено ✓'); }, 400);
-const refresh = () => { footer.setText(footerText()); save(); };
+let timer, revision = 0;
+const persist = async () => {
+  clearTimeout(timer);
+  const current = revision;
+  try {
+    await store.saveDay(date);
+    await checkCompletedGoals(store);
+    if (current === revision) footer.setText(footerText() + ' · сохранено ✓');
+    return current === revision;
+  } catch (error) {
+    new Notice('Ошибка сохранения: ' + error.message);
+    return false;
+  }
+};
+finish.onclick = async () => {
+  finish.disabled = true;
+  if (await persist()) this.close();
+  else finish.disabled = false;
+};
+const refresh = () => {
+  revision++;
+  footer.setText(footerText());
+  clearTimeout(timer);
+  timer = setTimeout(persist, 400);
+};
+weightInput(el, day, refresh);
 el.createEl('h3', { text: 'Привычки' });
-const gate = el.createDiv({ cls: 'lt-chip' });
-const habitControls = [];
-const refreshHabitControls = () => { gate.setText(habitGateText(ref, day)); for (const [control, habit] of habitControls) updateHabitControl(control, ref, day, habit); };
 for (const h of ref.habits) {
   const l = day.habitLogs.find(x => x.habitId === h.id);
-  const row = el.createDiv({ cls: 'lt-row' });
+  const row = el.createEl('label', { cls: 'lt-row' });
   const cb = row.createEl('input', { type: 'checkbox' }); cb.checked = !!l.done;
-  habitControls.push([cb, h]);
-  cb.addEventListener('change', () => {
-    if (!setHabitDone(ref, day, h, cb.checked)) new Notice(habitGateText(ref, day));
-    refreshHabitControls(); refresh();
-  });
+  cb.addEventListener('change', () => { l.done = cb.checked; refresh(); });
   row.createEl('span', { cls: 'lt-name', text: h.name });
   row.createEl('span', { cls: 'lt-chip', text: fmtStats(h.baseEffects) });
   const sk = row.createEl('span', { cls: 'lt-chip' });
   habitStreak(store, h.id, date).then(n => sk.setText(n ? `🔥${n}` : ''));
 }
-refreshHabitControls();
 el.createEl('h3', { text: 'Вещества' });
 for (const s of ref.substances) {
   const l = day.substanceLogs.find(x => x.substanceId === s.id);
-  const row = el.createDiv({ cls: 'lt-row' });
+  const row = el.createEl('label', { cls: 'lt-row' });
   const cb = row.createEl('input', { type: 'checkbox' }); cb.checked = !!l.taken;
   cb.addEventListener('change', () => { l.taken = cb.checked; refresh(); });
   row.createEl('span', { cls: 'lt-name', text: s.name });
@@ -1489,23 +884,22 @@ for (const a of ref.activities) {
   const l = day.activityLogs.find(x => x.activityId === a.id);
   const row = el.createDiv({ cls: 'lt-row' });
   row.createEl('span', { cls: 'lt-name', text: a.name });
-  const inp = row.createEl('input', { type: 'number', cls: 'lt-input', attr: { inputmode: 'numeric', min: '0', step: '1' } });
+  const inp = row.createEl('input', { type: 'number', cls: 'lt-input', attr: { inputmode: 'decimal', min: '0', step: 'any', 'aria-label': a.name } });
   inp.value = String(+l.amount || 0);
   const kc = row.createEl('span', { cls: 'lt-chip' });
   const upd = () => {
-    const val = Math.max(0, +inp.value || 0);
-    l.amount = val;
-    kc.setText(`−${Math.round(a.kcalPerUnit * l.amount)} ккал`);
+    setAmount(l, a, inp.value);
+    kc.setText(activitySummary(l, a).text);
     refresh();
   };
   inp.addEventListener('input', upd);
-  kc.setText(`−${Math.round(a.kcalPerUnit * (+l.amount || 0))} ккал`);
+  kc.setText(activitySummary(l, a).text);
 }
 el.createEl('h3', { text: 'Еда (ккал)' });
-const mrow = el.createDiv({ cls: 'lt-row' });
+const mrow = el.createDiv({ cls: 'lt-touch-meals' });
 for (const [slot, lab] of MEALS) {
   const m = day.meals.find(x => x.slot === slot);
-  const w = mrow.createDiv({ cls: 'lt-meal' });
+  const w = mrow.createEl('label', { cls: 'lt-touch-meal' });
   w.createEl('span', { text: lab });
   const inp = w.createEl('input', { type: 'number', attr: { inputmode: 'numeric' } });
   inp.value = String(+m.kcal || 0);
@@ -1513,6 +907,11 @@ for (const [slot, lab] of MEALS) {
 }
 el.createEl('h3', { text: 'Финансы (₽)' });
 const fWrap = el.createDiv();
+const financeTotal = el.createDiv({ cls: 'lt-sum' });
+const refreshFinance = () => {
+  const tot = dayFinance(ref, day);
+  financeTotal.setText(`↓ ${tot.income} ₽  ↑ ${tot.expense} ₽  = ${tot.balance} ₽`);
+};
 const renderFin = () => {
   fWrap.empty();
   for (let i = 0; i < day.financeLogs.length; i++) {
@@ -1523,10 +922,10 @@ const renderFin = () => {
       const o = sel.createEl('option', { value: c.id, text: `${c.type === 'income' ? '↓' : '↑'} ${c.name}` });
       if (c.id === f.categoryId) o.selected = true;
     }
-    sel.addEventListener('change', () => { f.categoryId = sel.value; refresh(); });
+    sel.addEventListener('change', () => { f.categoryId = sel.value; refreshFinance(); refresh(); });
     const amt = row.createEl('input', { type: 'number', cls: 'lt-input', attr: { inputmode: 'decimal' } });
     amt.value = String(+f.amount || 0);
-    amt.addEventListener('input', () => { f.amount = +amt.value || 0; refresh(); });
+    amt.addEventListener('input', () => { f.amount = +amt.value || 0; refreshFinance(); refresh(); });
     row.createEl('button', { text: '✕' }).onclick = () => { day.financeLogs.splice(i, 1); renderFin(); refresh(); };
   }
   fWrap.createEl('button', { text: '+ операция', cls: 'lt-add' }).onclick = () => {
@@ -1534,8 +933,7 @@ const renderFin = () => {
     day.financeLogs.push({ categoryId: ref.finCategories[0].id, amount: 0, note: '' });
     renderFin(); refresh();
   };
-  const tot = dayFinance(ref, day);
-  fWrap.createDiv({ cls: 'lt-sum', text: `↓ ${tot.income} ₽  ↑ ${tot.expense} ₽  = ${tot.balance} ₽` });
+  refreshFinance();
 };
 renderFin();
 el.createEl('h3', { text: 'Состояние (0–10)' });
@@ -1549,7 +947,7 @@ for (const [key, lab] of STATES) {
 }
 el.createEl('h3', { text: 'Комментарий' });
 const ta = el.createEl('textarea', { cls: 'lt-comment' }); ta.value = day.comment || '';
-ta.addEventListener('input', () => { day.comment = ta.value; save(); });
+ta.addEventListener('input', () => { day.comment = ta.value; refresh(); });
 footer.setText(footerText());
 }
 }
@@ -1568,7 +966,7 @@ for (let i = 0; i < 7; i++) { const d = iso(addDays(mon, i)); days.push({ d, fut
 el.createEl('h2', { text: 'Обзор недели', style: 'margin-top: 8px;' });
 const wc = await weekCompletion(store, ref, today);
 el.createDiv({ cls: 'lt-big' }).createEl('span', { text: `🎯 Итог недели: ${wc.pct}% (${wc.done}/${wc.total})` });
-const t = el.createEl('table', { cls: 'lt-week' }), tb = t.createEl('tbody');
+const t = el.createDiv({ cls: 'lt-table-wrap' }).createEl('table', { cls: 'lt-week' }), tb = t.createEl('tbody');
 const hd = tb.createEl('tr'); hd.createEl('th', { text: '' });
 days.forEach(x => hd.createEl('th', { text: WD[(parseISO(x.d).getDay() + 6) % 7] }));
 hd.createEl('th', { text: 'Σ' });
@@ -1623,8 +1021,8 @@ const uid = p => p + '_' + Date.now().toString(36) + Math.random().toString(36).
 const TITLES = { habits: 'Привычка', activities: 'Активность', substances: 'Вещество', skills: 'Навык', synergyRules: 'Синергия', goals: 'Цель', finCategories: 'Категория финансов' };
 function newItem(key) {
 switch (key) {
-case 'habits': return { id: uid('h'), name: '', required: true, baseEffects: zeroStats() };
-case 'activities': return { id: uid('a'), name: '', kcalPerUnit: 0 };
+case 'habits': return { id: uid('h'), name: '', baseEffects: zeroStats() };
+case 'activities': return { id: uid('a'), name: '', kcalPerUnit: 0, kgPerRep: 0 };
 case 'substances': return { id: uid('s'), name: '' };
 case 'skills': return { id: uid('sk'), name: '', description: '', habitRefs: [] };
 case 'synergyRules': return { id: uid('r'), source: { type: 'habit', id: '' }, target: { type: 'substance', id: '' }, bonus: zeroStats() };
@@ -1640,8 +1038,8 @@ return it ? it.name : '?(удалено)';
 }
 function subline(ref, key, it) {
 switch (key) {
-case 'habits': return (isRequiredHabit(it) ? 'Обязательная' : 'Необязательная') + ' · ' + fmtStats(it.baseEffects);
-case 'activities': return it.kcalPerUnit + ' ккал/ед';
+case 'habits': return fmtStats(it.baseEffects);
+case 'activities': return it.kcalPerUnit + ' ккал/ед · ' + (it.kgPerRep || 0) + ' кг/повт.';
 case 'skills': return (it.habitRefs || []).length + ' связей';
 case 'synergyRules': return fmtStats(it.bonus);
 case 'goals': return it.targetValue + ' ' + it.metric;
@@ -1690,7 +1088,7 @@ el.createEl('h3', { text: '📈 Уровни навыков (текущие ча
 const hoursMap = {};
 for (const d of (await this.store.listDays())) {
   const day = await this.store.loadDay(d);
-  for (const sk of ref.skills) hoursMap[sk.id] = (hoursMap[sk.id] || 0) + LifeTrackerRoadmaps.skillHoursForDay(sk, day);
+  for (const sk of ref.skills) hoursMap[sk.id] = (hoursMap[sk.id] || 0) + skillHoursForDay(sk, day);
 }
 for (const sk of ref.skills) {
   const h = hoursMap[sk.id] || 0;
@@ -1754,10 +1152,9 @@ save.onclick = async () => {
 /* ---------- конструктор форм ---------- */
 class FormBuilder {
 constructor(el, item, store) { this.el = el; this.item = item; this.store = store; }
-checkbox(k, label, defaultValue = false) { const r = this.row(); const wrapper = r.createEl('label'); const i = wrapper.createEl('input', { type: 'checkbox' }); i.checked = this.item[k] ?? defaultValue; wrapper.createEl('span', { text: label }); i.addEventListener('change', () => { this.item[k] = i.checked; }); }
 row(label) { const r = this.el.createDiv({ cls: 'lt-row' }); if (label) r.createEl('span', { cls: 'lt-flabel', text: label }); return r; }
 text(k, label) { const r = this.row(label); const i = r.createEl('input', { type: 'text', cls: 'lt-wide' }); i.value = this.item[k] || ''; i.addEventListener('input', () => { this.item[k] = i.value; }); }
-num(k, label) { const r = this.row(label); const i = r.createEl('input', { type: 'number', cls: 'lt-input' }); i.value = String(this.item[k] ?? 0); i.addEventListener('input', () => { this.item[k] = +i.value || 0; }); }
+num(k, label) { const r = this.row(label); const i = r.createEl('input', { type: 'number', cls: 'lt-input', attr: { step: 'any', inputmode: 'decimal', 'aria-label': label } }); i.value = String(this.item[k] ?? 0); i.addEventListener('input', () => { this.item[k] = +i.value || 0; }); }
 date(k, label) { const r = this.row(label); const i = r.createEl('input', { type: 'date', cls: 'lt-input' }); i.value = this.item[k] || ''; i.addEventListener('input', () => { this.item[k] = i.value; }); }
 select(k, label, opts, onChange) {
 const r = this.row(label); const s = r.createEl('select');
@@ -1835,6 +1232,7 @@ const it = this.item;
 const actionsBar = el.createDiv({ cls: 'lt-actions-bar' });
 actionsBar.createEl('span', { text: (this.isNew ? 'Новая · ' : 'Правка · ') + TITLES[this.collKey], style: 'font-weight: 700; font-size: 16px; flex: 1;' });
 actionsBar.createEl('button', { text: 'Сохранить ✓', cls: 'mod-cta' }).onclick = async () => {
+  if (this.collKey === 'activities' && (it.kgPerRep < 0 || it.kcalPerUnit < 0)) { new Notice('Вес и калории не могут быть отрицательными'); return; }
   if (this.collKey !== 'synergyRules' && !it.name) { new Notice('Нужно название'); return; }
   if (this.collKey === 'synergyRules' && (!it.source.id || !it.target.id)) { new Notice('Выбери оба конца синергии'); return; }
   if (this.collKey === 'skills') {
@@ -1864,8 +1262,8 @@ actionsBar.createEl('button', { text: 'Сохранить ✓', cls: 'mod-cta' }
 el.createEl('h2', { text: 'Редактирование', style: 'margin-top: 8px;' });
 const F = new FormBuilder(el, it, this.store);
 switch (this.collKey) {
-  case 'habits': F.text('name', 'Название'); F.checkbox('required', 'Обязательная', true); F.stats('baseEffects', 'Эффекты за выполнение'); break;
-  case 'activities': F.text('name', 'Название'); F.num('kcalPerUnit', 'ккал за единицу'); break;
+  case 'habits': F.text('name', 'Название'); F.stats('baseEffects', 'Эффекты за выполнение'); break;
+  case 'activities': F.text('name', 'Название'); F.num('kcalPerUnit', 'ккал за единицу'); F.num('kgPerRep', 'Вес за повторение, кг'); break;
   case 'substances': F.text('name', 'Название'); break;
   case 'skills': F.text('name', 'Название'); F.text('description', 'Описание'); F.refs('habitRefs'); break;
   case 'synergyRules': F.endpoint('source', 'Условие 1'); F.endpoint('target', 'Условие 2'); F.stats('bonus', 'Бонус, если оба в один день'); break;
@@ -1949,115 +1347,6 @@ const F = new FormBuilder(el, this.item, this.store);
 F.text('title', 'Название');
 F.text('description', 'Описание');
 F.date('date', 'Дата получения');
-}
-}
-
-/* ---------- UI: ДЕЛА И ИДЕИ ---------- */
-class WorkItemsModal extends Modal {
-constructor(app, store) { super(app); this.store = store; }
-onOpen() { this.render(); }
-render() {
-const el = this.contentEl; el.empty(); el.addClass('lt');
-const actionsBar = el.createDiv({ cls: 'lt-actions-bar' });
-actionsBar.createEl('span', { text: '📋 Дела и идеи', style: 'font-weight: 700; font-size: 16px; flex: 1;' });
-el.createEl('h2', { text: 'Управление задачами', style: 'margin-top: 8px;' });
-const tabs = el.createDiv({ cls: 'lt-tabs' });
-const kinds = [['all', 'Все'], ['task', 'Дела'], ['idea', 'Идеи'], ['done', 'Выполненные']];
-let curKind = 'all';
-const list = el.createDiv();
-const rerender = () => {
-  list.empty();
-  const items = this.store.work.items.filter(it => {
-    if (curKind === 'done') return it.status === 'done';
-    if (curKind === 'all') return true;
-    return it.kind === curKind;
-  });
-  if (items.length === 0) list.createDiv({ text: '— пусто —' });
-  const todayStats = computeDayStats(this.store.ref, this.store.cache[iso(new Date())] || { habitLogs: [], substanceLogs: [], activityLogs: [] }).stats;
-  for (const it of items) {
-    const row = list.createDiv({ cls: 'lt-row' });
-    const statusIcons = { backlog: '○', in_progress: '◐', done: '✓', dropped: '✕' };
-    let canAccess = true;
-    let reqText = '';
-    if (it.minStatRequirement) {
-      const [statKey, statLabel] = STATS.find(([k]) => k === it.minStatRequirement.stat) || ['', '?'];
-      const statValue = todayStats[it.minStatRequirement.stat] || 0;
-      canAccess = statValue >= it.minStatRequirement.threshold;
-      reqText = ` (${statLabel} ${statValue}/${it.minStatRequirement.threshold})`;
-    }
-    const icon = canAccess ? (it.kind === 'task' ? '📝 ' : '💡 ') + (statusIcons[it.status] || '') : '🔒 ';
-    row.createEl('span', { cls: 'lt-chip', text: icon });
-    row.createEl('span', { cls: 'lt-name' + (it.status === 'done' ? ' lt-done' : '') + (!canAccess ? ' lt-locked' : ''), text: (it.name || '(без имени)') + reqText });
-    row.createEl('button', { text: '✎' }).onclick = () => new WorkItemEditModal(this.app, this.store, it, () => this.render()).open();
-    const del = row.createEl('button', { text: '🗑' });
-    del.onclick = () => {
-      if (del.dataset.arm) { this.store.work.items = this.store.work.items.filter(x => x.id !== it.id); this.store.saveWorkItems(); this.render(); }
-      else { del.dataset.arm = '1'; del.setText('точно?'); del.addClass('lt-danger'); setTimeout(() => { if (del.isConnected) { del.setText('🗑'); delete del.dataset.arm; del.removeClass('lt-danger'); } }, 2500); }
-    };
-  }
-};
-for (const [k, l] of kinds) {
-  const b = tabs.createEl('button', { text: l });
-  b.onclick = () => { curKind = k; tabs.findAll('button').forEach(x => x.removeClass('is-active')); b.addClass('is-active'); rerender(); };
-  if (k === 'all') b.addClass('is-active');
-}
-rerender();
-el.createEl('button', { text: '+ дело', cls: 'lt-add' }).onclick = () => new WorkItemEditModal(this.app, this.store, null, () => this.render(), 'task').open();
-el.createEl('button', { text: '+ идея', cls: 'lt-add' }).onclick = () => new WorkItemEditModal(this.app, this.store, null, () => this.render(), 'idea').open();
-}
-}
-
-class WorkItemEditModal extends Modal {
-constructor(app, store, item, onSaved, defaultKind) {
-super(app); this.store = store; this.onSaved = onSaved;
-this.isNew = !item;
-this.item = item ? JSON.parse(JSON.stringify(item)) : { id: uid('wi'), kind: defaultKind || 'task', name: '', description: '', effects: zeroStats(), status: 'backlog', createdAt: iso(new Date()) };
-}
-onOpen() {
-const el = this.contentEl; el.addClass('lt');
-const actionsBar = el.createDiv({ cls: 'lt-actions-bar' });
-actionsBar.createEl('span', { text: (this.isNew ? 'Новый' : 'Правка') + ' · ' + (this.item.kind === 'task' ? 'Дело' : 'Идея'), style: 'font-weight: 700; font-size: 16px; flex: 1;' });
-actionsBar.createEl('button', { text: 'Сохранить ✓', cls: 'mod-cta' }).onclick = async () => {
-  if (!this.item.name) { new Notice('Нужно название'); return; }
-  if (this.item.status === 'done' && !this.item.doneAt) this.item.doneAt = iso(new Date());
-  if (this.item.status === 'done' && !this.item.completedDate) this.item.completedDate = iso(new Date());
-  if (this.isNew) this.store.work.items.push(this.item);
-  else { const i = this.store.work.items.findIndex(x => x.id === this.item.id); if (i >= 0) this.store.work.items[i] = this.item; }
-  await this.store.saveWorkItems();
-  this.onSaved(); this.close();
-};
-/* 🔒 Требование к характеристике — вверху, чтобы не перекрывалось клавиатурой iOS */
-const canEditRequirement = this.isNew || !this.item.minStatRequirement;
-if (canEditRequirement) {
-  el.createEl('h4', { text: '🔒 Требование к характеристике (после сохранения — только чтение)', style: 'margin: 10px 0 4px; font-size: 13px;' });
-  const reqRow = el.createDiv({ cls: 'lt-row' });
-  const statSel = reqRow.createEl('select', { cls: 'lt-big-select' });
-  statSel.createEl('option', { value: '', text: 'Без требования' });
-  for (const [key, label] of STATS) statSel.createEl('option', { value: key, text: label });
-  if (this.item.minStatRequirement) statSel.value = this.item.minStatRequirement.stat;
-  const threshInput = reqRow.createEl('input', { type: 'number', cls: 'lt-big-input', attr: { min: '0', max: '100', placeholder: 'Порог' } });
-  if (this.item.minStatRequirement) threshInput.value = this.item.minStatRequirement.threshold;
-  const setReqBtn = el.createEl('button', { text: '🔒 Установить требование', cls: 'mod-cta' });
-  setReqBtn.onclick = () => {
-    if (statSel.value) {
-      this.item.minStatRequirement = { stat: statSel.value, threshold: parseInt(threshInput.value) || 0 };
-      new Notice(`Требование установлено: ${STATS.find(([k]) => k === statSel.value)?.[1]} >= ${threshInput.value}`);
-    } else {
-      this.item.minStatRequirement = null;
-      new Notice('Требование снято');
-    }
-  };
-} else if (this.item.minStatRequirement) {
-  const [statKey, statLabel] = STATS.find(([k]) => k === this.item.minStatRequirement.stat) || ['', '?'];
-  el.createEl('div', { cls: 'lt-notice', text: `🔒 Требование: ${statLabel} >= ${this.item.minStatRequirement.threshold} (нельзя изменить)` });
-}
-el.createEl('h2', { text: 'Редактирование', style: 'margin-top: 8px;' });
-const F = new FormBuilder(el, this.item, this.store);
-F.text('name', 'Название');
-F.text('description', 'Описание');
-F.select('kind', 'Тип', [['task', 'Дело'], ['idea', 'Идея']]);
-F.select('status', 'Статус', [['backlog', 'Ожидает'], ['in_progress', 'В работе'], ['done', 'Выполнено'], ['dropped', 'Отброшено']]);
-F.stats('effects', 'Эффекты (опц.)');
 }
 }
 
@@ -2209,7 +1498,6 @@ const ref = this.store.ref;
 const day = await this.store.loadDay(today);
 const actionsBar = el.createDiv({ cls: 'lt-actions-bar' });
 actionsBar.createEl('span', { text: '📊 Дашборд персонажа', style: 'font-weight: 700; font-size: 16px; flex: 1;' });
-actionsBar.createEl('button', { text: '🗺️ Дорожные карты' }).onclick = () => this.store.openRoadmaps?.();
 const exportButton = actionsBar.createEl('button', { text: '📤 Экспорт всех данных' });
 exportButton.onclick = async () => {
   exportButton.disabled = true;
@@ -2276,7 +1564,7 @@ const allDays = await this.store.listDays();
 const hoursMap = {};
 for (const d of allDays) {
   const dData = await this.store.loadDay(d);
-  for (const sk of ref.skills) hoursMap[sk.id] = (hoursMap[sk.id] || 0) + LifeTrackerRoadmaps.skillHoursForDay(sk, dData);
+  for (const sk of ref.skills) hoursMap[sk.id] = (hoursMap[sk.id] || 0) + skillHoursForDay(sk, dData);
 }
 for (const sk of ref.skills.slice(0, 5)) {
   const h = hoursMap[sk.id] || 0;
@@ -2327,7 +1615,7 @@ if (achs.length > 0) {
 */
 
 const REVIEW_INTERVALS = [1, 3, 7];
-const COURSE_XP = XP_REWARDS.task; // 20 XP, как за выполненное дело
+const COURSE_XP = XP_REWARDS.course;
 const COURSE_STAT_BONUS = 2; // +2 к ИНТ
 
 function emptyCourse(name = 'Новый курс') {
@@ -2369,12 +1657,12 @@ function courseProgress(course) {
   return Math.round(sum / pieces.length);
 }
 
-function courseXPTotal(courses) {
+function courseXPTotal(courses, date) {
   let xp = 0;
 
   for (const course of courses || []) {
     for (const piece of course.pieces || []) {
-      if (piece.firstDoneAt) {
+      if (piece.firstDoneAt && (!date || piece.firstDoneAt === date)) {
         xp += COURSE_XP;
       }
     }
@@ -2383,12 +1671,12 @@ function courseXPTotal(courses) {
   return xp;
 }
 
-function computeCourseStats(courses) {
+function computeCourseStats(courses, date) {
   const stats = zeroStats();
 
   for (const course of courses || []) {
     for (const piece of course.pieces || []) {
-      if (piece.firstDoneAt) {
+      if (piece.firstDoneAt && (!date || piece.firstDoneAt === date)) {
         stats.intelligence += COURSE_STAT_BONUS;
       }
     }
@@ -3023,26 +2311,14 @@ module.exports = class LifeTracker extends Plugin {
 async onload() {
 this.store = new Store(this.app);
 await this.store.init();
-const RoadmapsModal = LifeTrackerRoadmaps.createRoadmapModal(Modal, Notice);
-this.store.openRoadmaps = () => new RoadmapsModal(this.app, this.store.roadmaps).open();
-this.addRibbonIcon('map', 'LifeTracker: дорожные карты', this.store.openRoadmaps);
-this.addCommand({ id: 'lt-roadmaps', name: 'LT: дорожные карты', callback: this.store.openRoadmaps });
-// Adapter writes notify directly; Vault events cover edits made outside the plugin.
-const metricsChanged = file => {
-  if (file?.path === this.store.roadmaps.path()) { this.store.roadmaps.reload().then(() => this.store.roadmaps.invalidate()); return; }
-  if (file?.path?.startsWith(this.store.base + '/') && file.path !== this.store.roadmaps.path() && !file.path.startsWith(this.store.base + '/exports/')) this.store.roadmaps.invalidate();
-};
-for (const event of ['create', 'modify', 'delete', 'rename']) this.registerEvent(this.app.vault.on(event, metricsChanged));
 const today = () => iso(new Date());
 this.addRibbonIcon('bar-chart', 'LifeTracker: день', () => new DayModal(this.app, this.store, today()).open());
 this.addRibbonIcon('calendar-range', 'LifeTracker: неделя', () => new WeekModal(this.app, this.store, today()).open());
 this.addRibbonIcon('gear', 'LifeTracker: справочники', () => new RefModal(this.app, this.store).open());
-this.addRibbonIcon('check-square', 'LifeTracker: дела', () => new WorkItemsModal(this.app, this.store).open());
 this.addRibbonIcon('layout-dashboard', 'LifeTracker: дашборд', () => new DashboardModal(this.app, this.store).open());
 this.addCommand({ id: 'lt-day', name: 'LT: открыть сегодня', callback: () => new DayModal(this.app, this.store, today()).open() });
 this.addCommand({ id: 'lt-week', name: 'LT: открыть неделю', callback: () => new WeekModal(this.app, this.store, today()).open() });
 this.addCommand({ id: 'lt-ref', name: 'LT: справочники', callback: () => new RefModal(this.app, this.store).open() });
-this.addCommand({ id: 'lt-work', name: 'LT: дела и идеи', callback: () => new WorkItemsModal(this.app, this.store).open() });
 this.addCommand({ id: 'lt-dashboard', name: 'LT: открыть дашборд', callback: () => new DashboardModal(this.app, this.store).open() });
 this.addCommand({ id: 'lt-export-all', name: 'LT: экспорт всех данных в JSON', callback: () => notifyExport(this.store) });
 
@@ -3071,23 +2347,14 @@ const getScroller = () => {
   }
   return document.scrollingElement || document.documentElement;
 };
-/* сохранение дня + фоновая проверка целей на 100% */
-const saveNow = async () => { await store.saveDay(targetDate); checkCompletedGoals(store); };
-
+let generation = 0;
 const render = async () => {
+const version = ++generation;
+const date = targetDate;
+const day = await store.loadDay(date);
+if (version !== generation) return;
 el.empty();
-const day = await store.loadDay(targetDate);
-const c = dayCompletion(ref, day);
-const r = computeDayStats(ref, day);
-const k = dayKcal(ref, day);
-const f = dayFinance(ref, day);
-const pad = (s, n) => s + ' '.repeat(Math.max(0, n - s.length));
-const bar = v => '▰'.repeat(v) + '▱'.repeat(10 - v);
-
-/* ========== ПАНЕЛЬ 1: СТАТИЧНАЯ ASCII (справочная) ========== */
 const ascii = el.createDiv({ cls: 'lt-ascii' });
-const line = (text, cls) => ascii.createDiv({ cls: 'lt-ascii-line' + (cls ? ' ' + cls : ''), text });
-
 /* --- НАВИГАЦИЯ ПО ДНЯМ: ◀ [дата] ▶ сегодня --- */
 const nav = ascii.createDiv({ cls: 'lt-ascii-nav' });
 const navBtn = (txt, fn) => {
@@ -3102,79 +2369,99 @@ dateInp.addEventListener('change', () => { if (dateInp.value) { targetDate = dat
 navBtn('▶', () => { targetDate = iso(addDays(parseISO(targetDate), 1)); rerender(); });
 navBtn('⌂ сегодня', () => { targetDate = iso(new Date()); rerender(); });
 
-line(`┌─ ДЕНЬ · ${targetDate} · ${WD[(parseISO(targetDate).getDay() + 6) % 7]} · 🎯 ${c.pct}% (${c.done}/${c.total}) ─────`, 'lt-a-head');
-const habitGroups = [
-  { title: 'ОБЯЗАТЕЛЬНЫЕ ПРИВЫЧКИ', habits: ref.habits.filter(isRequiredHabit) },
-  { title: 'ДОПОЛНИТЕЛЬНЫЕ ПРИВЫЧКИ', habits: ref.habits.filter(h => !isRequiredHabit(h)) }
-];
-const wH = Math.max(10, ...ref.habits.map(h => h.name.length)) + 1;
-for (const group of habitGroups) {
-line('│ ' + group.title, 'lt-a-sec');
-if (!group.habits.length) line('│  —');
-for (const h of group.habits) {
-  const l = day.habitLogs.find(x => x.habitId === h.id);
-  const streak = await habitStreak(store, h.id, targetDate);
-  const eff = fmtStats(h.baseEffects);
-  line(`│  [${l.done ? '✓' : ' '}] ${pad(h.name, wH)}${eff === '—' ? '' : eff + '  '}${fmtH(l.hours || 0)}${streak ? '  🔥' + streak : ''}`);
-}
-}
-if (ref.substances.length) {
-  line('│ ВЕЩЕСТВА', 'lt-a-sec');
-  for (const s of ref.substances) {
-    const l = day.substanceLogs.find(x => x.substanceId === s.id);
-    line(`│  [${l.taken ? '✓' : ' '}] ${s.name}`);
+const summary = ascii.createDiv();
+let refreshId = 0;
+const updateSummary = async () => {
+  const id = ++refreshId;
+  const dates = new Set(await store.listDays());
+  const progress = await getPlayerProgress(store, dates);
+  const totals = await computeTotalStats(store, dates);
+  const cfg = store.rewardsData.levelingConfig;
+  const streaks = await Promise.all(ref.habits.map(h => habitStreak(store, h.id, date, dates)));
+  if (version !== generation || id !== refreshId) return;
+  const c = dayCompletion(ref, day);
+  const { stats, syn } = computeDayStats(ref, day);
+  const courses = store.coursesData.courses;
+  const bonus = computeCourseStats(courses, date);
+  const dayXP = computeDayXP(ref, day, store.legacyXP.get(date)) + courseXPTotal(courses, date);
+  const k = dayKcal(ref, day), f = dayFinance(ref, day);
+  const signed = n => (n > 0 ? '+' : '') + rounded(n);
+  const line = (text, cls = '') => summary.createDiv({ cls: 'lt-ascii-line ' + cls, text });
+  const section = title => line('├─ ' + title, 'lt-a-sec');
+  summary.empty();
+  line(`┌─ ${date} · ${WD[(parseISO(date).getDay() + 6) % 7]} · ${c.done}/${c.total} (${c.pct}%)`, 'lt-a-head');
+  line(`│ Вес тела · ${day.bodyWeightKg ? day.bodyWeightKg + ' кг' : '—'}`);
+  line(`│ Съедено ${rounded(k.eaten)} ккал · сожжено ${rounded(k.burned)} ккал`);
+  line(`│ Заработано ${rounded(f.income)} ₽ · потрачено ${rounded(f.expense)} ₽`);
+  section('ПЕРСОНАЖ · СЕЙЧАС');
+  line(`│ Уровень ${progress.level} · ${progress.name}`, 'lt-a-head');
+  line(`│ ${progress.totalXP} XP · за день +${dayXP} XP`);
+  section('ХАРАКТЕРИСТИКИ · ВСЕГО (ЗА ДЕНЬ)');
+  for (const [key, label] of STATS) {
+    const total = totals[key];
+    line(`│ ${label.padEnd(3)} ${rounded(total)} (${signed(stats[key] + bonus[key])}) · ур. ${statLevel(total, cfg)} · ${getStatTitle(key, total, cfg)}`);
   }
-}
-if (ref.activities.length) {
-  line('│ АКТИВНОСТИ', 'lt-a-sec');
-  for (const a of ref.activities) {
-    const l = day.activityLogs.find(x => x.activityId === a.id);
-    const kc = Math.round(a.kcalPerUnit * (+l.amount || 0));
-    line(`│  ${pad(a.name + ' ×' + (+l.amount || 0), wH)}${kc ? '−' + kc + ' ккал' : ''}`);
+  section(`ТРЕНИРОВКИ · поднято ${totalLifted(ref, day)} кг`);
+  const active = day.activityLogs.filter(log => log.amount > 0);
+  if (!active.length) line('│ Нет записей');
+  for (const log of active) {
+    const a = ref.activities.find(a => a.id === log.activityId);
+    const reps = log.kgPerRep ? '' : ' × ' + log.amount;
+    line(`│ ${a?.name || 'Архив'}${reps} · ${activitySummary(log, a).text}`);
   }
-}
-line('│ ЕДА', 'lt-a-sec');
-line(`│  ${MEALS.map(([slot, lab]) => `${lab} ${(day.meals.find(m => m.slot === slot) || {}).kcal || 0}`).join(' · ')}  Σ ${k.eaten}`);
-if (day.financeLogs.length) {
-  line('│ ФИНАНСЫ', 'lt-a-sec');
-  line(`│  ↓ ${f.income} · ↑ ${f.expense}  = ${f.balance >= 0 ? '+' : ''}${f.balance} ₽`);
-}
-line('│ СОСТОЯНИЕ', 'lt-a-sec');
-const wS = Math.max(10, ...STATES.map(([, l]) => l.length)) + 1;
-for (const [key, lab] of STATES) {
-  const v = day.state[key] ?? 5;
-  line(`│  ${pad(lab, wS)}${bar(v)} ${v}`);
-}
-if (day.comment) line(`│ ЗАМЕТКА  «${day.comment}»`, 'lt-a-com');
-line(`│ ИТОГ  ${fmtStats(r.stats)}  ·  ккал ${k.balance >= 0 ? '+' : ''}${k.balance}  ·  ₽ ${f.balance >= 0 ? '+' : ''}${f.balance}${r.syn.length ? '  ·  синергии ' + r.syn.length + ' ✅' : ''}`, 'lt-a-total');
-line('└' + '─'.repeat(46), 'lt-a-head');
+  section('ПРИВЫЧКИ');
+  ref.habits.forEach((h, i) => {
+    const log = day.habitLogs.find(l => l.habitId === h.id);
+    const effects = fmtStats(h.baseEffects);
+    line(`│ [${log.done ? '✓' : ' '}] ${h.name}${effects === '—' ? '' : ' · ' + effects}${log.hours ? ' · ' + fmtH(log.hours) : ''}${streaks[i] ? ' 🔥' + streaks[i] : ''}`);
+  });
+  if (ref.substances.length) {
+    section('ВЕЩЕСТВА');
+    for (const s of ref.substances) {
+      const log = day.substanceLogs.find(l => l.substanceId === s.id);
+      line(`│ [${log.taken ? '✓' : ' '}] ${s.name}`);
+    }
+  }
+  section('ЕДА · ккал');
+  line('│ ' + MEALS.map(([slot, lab]) => lab + ' ' + day.meals.find(m => m.slot === slot).kcal).join(' · '));
+  line(`│ Настроение ${day.state.mood ?? 5}/10`);
+  if (day.comment) line('│ ' + day.comment, 'lt-a-com');
+  line(`└─ Баланс ${signed(k.balance)} ккал · ${signed(f.balance)} ₽${syn.length ? ' · синергии ' + syn.length : ''}`, 'lt-a-total');
+};
 
 /* ========== ПАНЕЛЬ 2: ИНТЕРАКТИВНАЯ (тач) ========== */
 const touch = el.createDiv({ cls: 'lt-touch' });
 touch.createEl('h4', { cls: 'lt-touch-title', text: '✏️ ЗАПОЛНИТЬ' });
-const act = fn => async () => { fn(); await saveNow(); await rerender(); };
-const bigBtn = (parent, txt, fn) => { const b = parent.createEl('button', { cls: 'lt-big-btn', text: txt }); b.onclick = act(fn); return b; };
+const act = (fn, rebuild = false) => async () => {
+  if (version !== generation) return;
+  fn();
+  try {
+    await store.saveDay(date);
+    await checkCompletedGoals(store);
+  } catch (error) {
+    new Notice('Ошибка сохранения: ' + error.message);
+    return;
+  }
+  if (version === generation) await (rebuild ? rerender() : updateSummary());
+};
+const bigBtn = (parent, txt, fn) => { const b = parent.createEl('button', { cls: 'lt-big-btn', text: txt }); b.onclick = act(fn, true); return b; };
 const head = t => touch.createEl('h4', { text: t });
 
-touch.createDiv({ cls: 'lt-chip', text: habitGateText(ref, day) });
-for (const group of habitGroups) {
-head(group.title);
-if (!group.habits.length) touch.createDiv({ text: '—' });
-for (const h of group.habits) {
+weightInput(touch, day, act(() => {}));
+head('Привычки');
+for (const h of ref.habits) {
   const l = day.habitLogs.find(x => x.habitId === h.id);
-  const row = touch.createDiv({ cls: 'lt-touch-row' });
+  const row = touch.createEl('label', { cls: 'lt-touch-row' });
   const cb = row.createEl('input', { type: 'checkbox', cls: 'lt-big-check' });
   cb.checked = !!l.done;
-  updateHabitControl(cb, ref, day, h);
-  cb.onchange = act(() => { if (!setHabitDone(ref, day, h, cb.checked)) new Notice(habitGateText(ref, day)); });
+  cb.onchange = act(() => { l.done = cb.checked; });
   row.createEl('span', { cls: 'lt-touch-name', text: h.name });
-}
 }
 if (ref.substances.length) {
   head('Вещества');
   for (const s of ref.substances) {
     const l = day.substanceLogs.find(x => x.substanceId === s.id);
-    const row = touch.createDiv({ cls: 'lt-touch-row' });
+    const row = touch.createEl('label', { cls: 'lt-touch-row' });
     const cb = row.createEl('input', { type: 'checkbox', cls: 'lt-big-check' });
     cb.checked = !!l.taken;
     cb.onchange = act(() => { l.taken = cb.checked; });
@@ -3185,24 +2472,24 @@ if (ref.activities.length) {
   head('Активности');
   for (const a of ref.activities) {
     const l = day.activityLogs.find(x => x.activityId === a.id);
-    const row = touch.createDiv({ cls: 'lt-touch-row' });
+    const row = touch.createEl('label', { cls: 'lt-touch-row' });
     row.createEl('span', { cls: 'lt-touch-name', text: a.name });
     /* поле ввода как у калорий (вместо степперов − / +) */
     const inp = row.createEl('input', { type: 'number', cls: 'lt-big-input', attr: { inputmode: 'decimal', min: '0', step: 'any' } });
     inp.value = String(+l.amount || 0);
-    const sub = row.createEl('span', { cls: 'lt-touch-sub', text: `−${Math.round(a.kcalPerUnit * (+l.amount || 0))} ккал` });
+    const sub = row.createEl('span', { cls: 'lt-touch-sub', text: activitySummary(l, a).text });
     inp.addEventListener('input', () => {
-      l.amount = Math.max(0, +inp.value || 0);
-      sub.setText(`−${Math.round(a.kcalPerUnit * l.amount)} ккал`);
+      setAmount(l, a, inp.value);
+      sub.setText(activitySummary(l, a).text);
     });
-    inp.addEventListener('change', act(() => { l.amount = Math.max(0, +inp.value || 0); }));
+    inp.addEventListener('change', act(() => { inp.value = String(l.amount); }));
   }
 }
 head('Еда (ккал)');
 const mrow = touch.createDiv({ cls: 'lt-touch-meals' });
 for (const [slot, lab] of MEALS) {
   const m = day.meals.find(x => x.slot === slot);
-  const w = mrow.createDiv({ cls: 'lt-touch-meal' });
+  const w = mrow.createEl('label', { cls: 'lt-touch-meal' });
   w.createEl('span', { text: lab });
   const inp = w.createEl('input', { type: 'number', cls: 'lt-big-input', attr: { inputmode: 'numeric' } });
   inp.value = String(+m.kcal || 0);
@@ -3227,7 +2514,7 @@ const addB = touch.createEl('button', { cls: 'lt-big-btn lt-wide-btn', text: '+ 
 addB.onclick = act(() => {
   if (!ref.finCategories.length) { new Notice('Сначала добавь категории в Справочниках'); return; }
   day.financeLogs.push({ categoryId: ref.finCategories[0].id, amount: 0, note: '' });
-});
+}, true);
 head('Состояние (0–10)');
 for (const [key, lab] of STATES) {
   const row = touch.createDiv({ cls: 'lt-touch-row' });
@@ -3242,6 +2529,7 @@ const ta = touch.createEl('textarea', { cls: 'lt-touch-comment', attr: { placeho
 ta.value = day.comment || '';
 ta.onchange = act(() => { day.comment = ta.value; });
 touch.createDiv({ cls: 'lt-touch-hint', text: '💾 автосохранение после каждого изменения' });
+await updateSummary();
 };
 
 /* Перерисовка с сохранением позиции скролла (фикс «экран уезжает вверх» на iOS) */
@@ -3255,7 +2543,7 @@ const rerender = async () => {
   });
 };
 
-render();
+await render();
 });
 }
 };
