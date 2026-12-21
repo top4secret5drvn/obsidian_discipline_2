@@ -1,4 +1,4 @@
-/* LifeTracker v0.5.0 · plain JS · офлайн */
+/* LifeTracker v0.5.1 · plain JS · офлайн */
 const { Plugin, Modal, Notice } = require('obsidian');
 
 function skillHoursForDay(skill, day) {
@@ -352,6 +352,7 @@ await this.a.mkdir(this.base).catch(() => {});
 await this.a.mkdir(this.base + '/journal').catch(() => {});
 const p = this.base + '/reference.json';
 this.ref = await this.a.exists(p) ? JSON.parse(await this.a.read(p)) : seedReference();
+this.ref.skills ??= [];
 if (!this.ref.finCategories) this.ref.finCategories = seedReference().finCategories;
 if (!this.ref.achievements) this.ref.achievements = [];
 if (!this.ref.schemaVersion || this.ref.schemaVersion < 2) { this.ref.schemaVersion = 2; await this.saveRef(); }
@@ -1040,11 +1041,90 @@ function subline(ref, key, it) {
 switch (key) {
 case 'habits': return fmtStats(it.baseEffects);
 case 'activities': return it.kcalPerUnit + ' ккал/ед · ' + (it.kgPerRep || 0) + ' кг/повт.';
-case 'skills': return (it.habitRefs || []).length + ' связей';
 case 'synergyRules': return fmtStats(it.bonus);
 case 'goals': return it.targetValue + ' ' + it.metric;
 case 'finCategories': return it.type === 'income' ? '↓ доход' : '↑ расход';
 default: return '';
+}
+}
+
+class SkillsModal extends Modal {
+constructor(app, store) { super(app); this.store = store; }
+onOpen() {
+  this.contentEl.addClass('lt');
+  return renderSkills(this.contentEl, this);
+}
+}
+
+class DeleteSkillModal extends Modal {
+constructor(app, store, skill, refresh) {
+  super(app); this.store = store; this.skill = skill; this.refresh = refresh;
+}
+onOpen() {
+  const { store, skill, contentEl: el } = this;
+  el.createEl('h3', { text: 'Удалить навык «' + skill.name + '»?' });
+  const goals = store.ref.goals.filter(g => g.targetType === 'skill' && g.targetId === skill.id && g.status === 'active');
+  if (goals.length) {
+    el.createEl('p', { text: 'Сначала измените активные цели в справочниках: ' + goals.map(g => g.name).join(', ') });
+  } else {
+    el.createEl('p', { text: 'Связи навыка с привычками будут удалены. Привычки и записи за прошлые дни сохранятся.' });
+  }
+  const actions = el.createDiv({ cls: 'lt-row' });
+  actions.createEl('button', { text: 'Отмена' }).onclick = () => this.close();
+  if (goals.length) return;
+  const confirm = actions.createEl('button', { text: 'Удалить', cls: 'mod-warning' });
+  confirm.onclick = async () => {
+    const skills = store.ref.skills;
+    const index = skills.indexOf(skill);
+    if (index < 0 || confirm.disabled) return;
+    confirm.disabled = true;
+    skills.splice(index, 1);
+    try { await store.saveRef(); }
+    catch (error) {
+      skills.splice(index, 0, skill);
+      confirm.disabled = false;
+      new Notice('Не удалось удалить навык: ' + error.message);
+      return;
+    }
+    this.close();
+    await this.refresh();
+  };
+}
+}
+
+async function renderSkills(el, modal, showHoursForm = true) {
+const { app, store } = modal, ref = store.ref;
+const refresh = () => renderSkills(el, modal, showHoursForm);
+const indicators = [];
+el.empty();
+el.createEl('h3', { text: '📈 Навыки' });
+el.createEl('button', { text: '+ Добавить навык', cls: 'mod-cta' }).onclick = () => new EditModal(app, store, 'skills', null, refresh).open();
+if (!ref.skills.length) el.createDiv({ cls: 'lt-description', text: 'Навыков пока нет.' });
+for (const sk of ref.skills) {
+  const row = el.createDiv({ cls: 'lt-row' });
+  row.createEl('span', { cls: 'lt-name', text: sk.name });
+  const status = row.createEl('span', { cls: 'lt-chip', text: 'Подсчёт часов…' });
+  const bar = row.createDiv({ cls: 'lt-bar' });
+  indicators.push({ sk, status, bar, hours: 0 });
+  row.createEl('button', { text: 'Редактировать навык' }).onclick = () => new EditModal(app, store, 'skills', sk, refresh).open();
+  row.createEl('button', { text: 'Удалить навык' }).onclick = () => new DeleteSkillModal(app, store, sk, refresh).open();
+  if (showHoursForm) renderSkillHoursForm(el, store, sk, refresh);
+}
+if (!indicators.length) return;
+try {
+  for (const date of await store.listDays()) {
+    const day = await store.loadDay(date);
+    for (const item of indicators) item.hours += skillHoursForDay(item.sk, day);
+  }
+} catch (error) {
+  for (const { status } of indicators) status.setText('Часы недоступны');
+  new Notice('Не удалось подсчитать часы: ' + error.message);
+  return;
+}
+for (const { status, bar, hours } of indicators) {
+  const lv = skillLevel(hours);
+  status.setText(lv.name + ' · ' + fmtH(hours) + ' / ' + lv.to + ' ч');
+  bar.createDiv({ cls: 'lt-bar-fill', attr: { style: `width:${skillProgress(hours)}%` } });
 }
 }
 
@@ -1059,11 +1139,11 @@ const actionsBar = el.createDiv({ cls: 'lt-actions-bar' });
 actionsBar.createEl('span', { text: '📚 Справочники', style: 'font-weight: 700; font-size: 16px; flex: 1;' });
 actionsBar.createEl('button', { text: '💾 Сохранить', cls: 'mod-cta' }).onclick = async () => { await this.store.saveRef(); new Notice('Справочники сохранены ✓'); };
 el.createEl('h2', { text: 'Управление справочниками', style: 'margin-top: 8px;' });
+const skills = el.createDiv();
 const cols = [
   ['habits', 'Привычки', h => h.name],
   ['activities', 'Активности', a => a.name],
   ['substances', 'Вещества', s => s.name],
-  ['skills', 'Навыки', s => s.name],
   ['synergyRules', 'Синергии', r => epName(ref, r.source) + ' + ' + epName(ref, r.target)],
   ['goals', 'Цели', g => g.name],
   ['finCategories', 'Категории финансов', c => c.name],
@@ -1075,7 +1155,7 @@ for (const [key, label, fmt] of cols) {
     row.createEl('span', { cls: 'lt-name', text: fmt(item) || '(без имени)' });
     const sub = subline(ref, key, item);
     if (sub) row.createEl('span', { cls: 'lt-chip', text: sub });
-    row.createEl('button', { text: key === 'skills' ? 'Редактировать навык' : '✎' }).onclick = () => new EditModal(this.app, this.store, key, item, () => this.render()).open();
+    row.createEl('button', { text: '✎' }).onclick = () => new EditModal(this.app, this.store, key, item, () => this.render()).open();
     const del = row.createEl('button', { text: '🗑' });
     del.onclick = () => {
       if (del.dataset.arm) { this.store.ref[key] = this.store.ref[key].filter(x => x.id !== item.id); this.store.saveRef(); this.render(); }
@@ -1084,24 +1164,7 @@ for (const [key, label, fmt] of cols) {
   }
   el.createEl('button', { text: '+ добавить', cls: 'lt-add' }).onclick = () => new EditModal(this.app, this.store, key, null, () => this.render()).open();
 }
-el.createEl('h3', { text: '📈 Уровни навыков (текущие часы)' });
-const hoursMap = {};
-for (const d of (await this.store.listDays())) {
-  const day = await this.store.loadDay(d);
-  for (const sk of ref.skills) hoursMap[sk.id] = (hoursMap[sk.id] || 0) + skillHoursForDay(sk, day);
-}
-for (const sk of ref.skills) {
-  const h = hoursMap[sk.id] || 0;
-  const lv = skillLevel(h);
-  const row = el.createDiv({ cls: 'lt-row' });
-  row.createEl('span', { cls: 'lt-name', text: sk.name });
-  row.createEl('span', { cls: 'lt-chip', text: lv.name });
-  row.createEl('span', { cls: 'lt-chip', text: fmtH(h) + ' / ' + lv.to + ' ч' });
-  const bar = row.createDiv({ cls: 'lt-bar' });
-  bar.createDiv({ cls: 'lt-bar-fill', attr: { style: `width:${skillProgress(h)}%` } });
-  row.createEl('button', { text: 'Редактировать навык' }).onclick = () => new EditModal(this.app, this.store, 'skills', sk, () => this.render()).open();
-  renderSkillHoursForm(el, this.store, sk, () => this.render());
-}
+await renderSkills(skills, this);
 el.createEl('h3', { text: '🏆 Достижения' });
 for (const a of (ref.achievements || []).slice().reverse()) {
   const row = el.createDiv({ cls: 'lt-row' });
@@ -1230,8 +1293,11 @@ onOpen() {
 const el = this.contentEl; el.addClass('lt');
 const it = this.item;
 const actionsBar = el.createDiv({ cls: 'lt-actions-bar' });
-actionsBar.createEl('span', { text: (this.isNew ? 'Новая · ' : 'Правка · ') + TITLES[this.collKey], style: 'font-weight: 700; font-size: 16px; flex: 1;' });
-actionsBar.createEl('button', { text: 'Сохранить ✓', cls: 'mod-cta' }).onclick = async () => {
+actionsBar.createEl('span', { text: this.isNew && this.collKey === 'skills' ? 'Новый навык' : (this.isNew ? 'Новая · ' : 'Правка · ') + TITLES[this.collKey], style: 'font-weight: 700; font-size: 16px; flex: 1;' });
+const save = actionsBar.createEl('button', { text: 'Сохранить ✓', cls: 'mod-cta' });
+save.onclick = async () => {
+  if (save.disabled) return;
+  if (this.collKey === 'skills') it.name = (it.name || '').trim();
   if (this.collKey === 'activities' && (it.kgPerRep < 0 || it.kcalPerUnit < 0)) { new Notice('Вес и калории не могут быть отрицательными'); return; }
   if (this.collKey !== 'synergyRules' && !it.name) { new Notice('Нужно название'); return; }
   if (this.collKey === 'synergyRules' && (!it.source.id || !it.target.id)) { new Notice('Выбери оба конца синергии'); return; }
@@ -1253,6 +1319,24 @@ actionsBar.createEl('button', { text: 'Сохранить ✓', cls: 'mod-cta' }
     }
   }
   const arr = this.store.ref[this.collKey];
+  if (this.collKey === 'skills') {
+    const index = this.isNew ? arr.length : arr.findIndex(x => x.id === it.id);
+    if (index < 0) { new Notice('Навык уже удалён'); return; }
+    const previous = arr[index];
+    save.disabled = true;
+    arr[index] = it;
+    try { await this.store.saveRef(); }
+    catch (error) {
+      if (this.isNew) arr.splice(index, 1);
+      else arr[index] = previous;
+      save.disabled = false;
+      new Notice('Не удалось сохранить навык: ' + error.message);
+      return;
+    }
+    this.close();
+    await this.onSaved();
+    return;
+  }
   if (this.isNew) arr.push(it);
   else { const i = arr.findIndex(x => x.id === it.id); if (i >= 0) arr[i] = it; }
   await this.store.saveRef();
@@ -1265,7 +1349,7 @@ switch (this.collKey) {
   case 'habits': F.text('name', 'Название'); F.stats('baseEffects', 'Эффекты за выполнение'); break;
   case 'activities': F.text('name', 'Название'); F.num('kcalPerUnit', 'ккал за единицу'); F.num('kgPerRep', 'Вес за повторение, кг'); break;
   case 'substances': F.text('name', 'Название'); break;
-  case 'skills': F.text('name', 'Название'); F.text('description', 'Описание'); F.refs('habitRefs'); break;
+  case 'skills': it.habitRefs ??= []; F.text('name', 'Название'); F.text('description', 'Описание'); F.refs('habitRefs'); break;
   case 'synergyRules': F.endpoint('source', 'Условие 1'); F.endpoint('target', 'Условие 2'); F.stats('bonus', 'Бонус, если оба в один день'); break;
   case 'goals': {
     F.text('name', 'Название');
@@ -1558,23 +1642,7 @@ const statsCard = el.createDiv({ cls: 'lt-dash-card' });
 statsCard.createEl('div', { cls: 'lt-dash-title', text: 'Текущие статы' });
 statsCard.createEl('div', { cls: 'lt-dash-value', text: fmtStats(r.stats) });
 el.createEl('button', { text: 'Открыть полный трекер дня', cls: 'mod-cta' }).onclick = () => { this.close(); new DayModal(this.app, this.store, today).open(); };
-// 2. Навыки (суммарно за всё время)
-el.createEl('h3', { text: '📈 Навыки' });
-const allDays = await this.store.listDays();
-const hoursMap = {};
-for (const d of allDays) {
-  const dData = await this.store.loadDay(d);
-  for (const sk of ref.skills) hoursMap[sk.id] = (hoursMap[sk.id] || 0) + skillHoursForDay(sk, dData);
-}
-for (const sk of ref.skills.slice(0, 5)) {
-  const h = hoursMap[sk.id] || 0;
-  const lv = skillLevel(h);
-  const row = el.createDiv({ cls: 'lt-row' });
-  row.createEl('span', { cls: 'lt-name', text: sk.name });
-  row.createEl('span', { cls: 'lt-chip', text: `${lv.name} (${fmtH(h)})` });
-  const bar = row.createDiv({ cls: 'lt-bar' });
-  bar.createDiv({ cls: 'lt-bar-fill', attr: { style: `width:${skillProgress(h)}%` } });
-}
+await renderSkills(el.createDiv({ cls: 'lt' }), this, false);
 // 3. Активные цели
 const activeGoals = ref.goals.filter(g => g.status === 'active');
 if (activeGoals.length > 0) {
@@ -2318,6 +2386,7 @@ this.addRibbonIcon('gear', 'LifeTracker: справочники', () => new RefM
 this.addRibbonIcon('layout-dashboard', 'LifeTracker: дашборд', () => new DashboardModal(this.app, this.store).open());
 this.addCommand({ id: 'lt-day', name: 'LT: открыть сегодня', callback: () => new DayModal(this.app, this.store, today()).open() });
 this.addCommand({ id: 'lt-week', name: 'LT: открыть неделю', callback: () => new WeekModal(this.app, this.store, today()).open() });
+this.addCommand({ id: 'lt-skills', name: 'LT: управление навыками', callback: () => new SkillsModal(this.app, this.store).open() });
 this.addCommand({ id: 'lt-ref', name: 'LT: справочники', callback: () => new RefModal(this.app, this.store).open() });
 this.addCommand({ id: 'lt-dashboard', name: 'LT: открыть дашборд', callback: () => new DashboardModal(this.app, this.store).open() });
 this.addCommand({ id: 'lt-export-all', name: 'LT: экспорт всех данных в JSON', callback: () => notifyExport(this.store) });
@@ -2367,6 +2436,7 @@ const dateInp = nav.createEl('input', { type: 'date', cls: 'lt-ascii-date' });
 dateInp.value = targetDate;
 dateInp.addEventListener('change', () => { if (dateInp.value) { targetDate = dateInp.value; rerender(); } });
 navBtn('▶', () => { targetDate = iso(addDays(parseISO(targetDate), 1)); rerender(); });
+navBtn('Навыки', () => new SkillsModal(this.app, store).open());
 navBtn('⌂ сегодня', () => { targetDate = iso(new Date()); rerender(); });
 
 const summary = ascii.createDiv();
